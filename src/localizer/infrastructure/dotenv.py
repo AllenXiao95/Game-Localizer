@@ -98,6 +98,9 @@ def temporary_dotenv(
     try:
         for key, value in values.items():
             if override or key not in os.environ:
+                # Windows may silently truncate a value that POSIX rejects.
+                if "\x00" in value:
+                    raise ValueError("embedded null byte")
                 original[key] = os.environ.get(key, _MISSING)
                 os.environ[key] = value
                 applied[key] = value
