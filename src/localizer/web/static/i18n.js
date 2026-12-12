@@ -7,6 +7,18 @@
   const attrOriginal = new WeakMap();
 
   const PHRASES = [
+    ["新建翻译任务", "New translation"],
+    ["选择游戏资源，预检后即可开始翻译。", "Choose your game files and run a preflight check before translating."],
+    ["源文件或源目录", "Source file or directory"],
+    ["运行机器上的绝对或相对路径", "Absolute or relative path on this computer"],
+    ["高级选项与预设", "Advanced options & presets"],
+    ["预检只读取资源和翻译记忆库，不调用模型。", "Preflight reads your files and translation memory without calling the model."],
+    ["运行与审核说明", "How runs and review work"],
+    ["最近运行", "Recent runs"],
+    ["切换导航", "Toggle navigation"],
+    ["项目状态", "Project status"],
+    ["变更历史", "Change history"],
+    ["自动生成", "Generated automatically"],
     ["Localizer 观测面板", "Localizer Dashboard"],
     ["启动本地任务", "Start local task"],
     ["任务预设", "Task preset"],
@@ -345,11 +357,21 @@
     return currentLocale;
   }
 
+  // The observer sees the same labels on every refresh. Bound both count and
+  // text size so long sessions cannot retain entire logs or arbitrary resources.
+  const translations = new Map();
   function translateText(source) {
     if (currentLocale !== "en-US" || !source || !source.trim()) return source;
+    if (translations.has(source)) return translations.get(source);
     let value = source;
-    for (const [zh, en] of PHRASES) value = value.split(zh).join(en);
+    for (const [zh, en] of PHRASES) {
+      if (value.includes(zh)) value = value.split(zh).join(en);
+    }
     for (const [pattern, replacement] of PATTERNS) value = value.replace(pattern, replacement);
+    if (source.length <= 256) {
+      if (translations.size >= 512) translations.delete(translations.keys().next().value);
+      translations.set(source, value);
+    }
     return value;
   }
 

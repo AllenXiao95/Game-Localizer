@@ -204,33 +204,24 @@
     const style = document.createElement("style");
     style.id = "workflowUxStyle";
     style.textContent = `
-      .workflow-context { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(260px,.8fr); gap:12px;
-        padding:12px; margin-bottom:12px; border:1px solid var(--border); border-radius:9px; background:var(--bg); }
-      .workflow-context .eyebrow { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
-      .workflow-context .run-title { margin-top:3px; font-weight:650; }
-      .workflow-context .run-note { margin-top:5px; color:var(--muted); font-size:12px; }
-      .workflow-next { border-left:3px solid var(--accent); padding-left:11px; }
-      .workflow-next[data-kind="terminal"] { border-left-color:var(--ok); }
-      .workflow-next[data-kind="error"] { border-left-color:var(--err); }
-      .workflow-next .next-label { font-weight:650; margin:2px 0; }
-      .workflow-next .next-detail { color:var(--muted); font-size:12px; margin-bottom:8px; }
-      .pipeline { align-items:stretch; }
-      .pipeline .journey-stage { text-align:left; color:var(--fg); font:inherit; cursor:pointer; }
-      .pipeline .journey-stage[data-state="ready"] { border-color:var(--accent); }
-      .pipeline .journey-stage[data-state="idle"] { opacity:.65; }
-      .pipeline .journey-stage[data-state="not-applicable"] { opacity:.45; border-style:dashed; }
-      .pipeline .journey-stage:focus-visible, .run:focus-visible, .tabs button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-      .tabs .tab-group-label { color:var(--muted); font-size:11px; align-self:center; margin-right:3px; }
-      .tabs .diagnostic-tab { opacity:.72; border-style:dashed; }
-      .tabs .diagnostic-first { margin-left:8px; }
-      .tabs .diagnostic-tab[aria-selected="true"] { opacity:1; border-style:solid; }
-      .run .stage-line { display:flex; gap:6px; align-items:center; margin-top:4px; }
-      .ux-disabled-reason { font-size:12px; color:var(--muted); }
-      [data-ux-busy="true"] { cursor:progress !important; opacity:.7; }
-      [data-ux-busy="true"]::after { content:" ↻"; }
-      .tertiary-action { opacity:.72; border-style:dashed !important; }
-      .workflow-scope { display:flex; flex-wrap:wrap; gap:6px; margin-top:5px; }
-      @media (max-width:900px) { .workflow-context { grid-template-columns:1fr; } .workflow-next { border-left:0; border-top:3px solid var(--accent); padding:8px 0 0; } }
+      .workflow-context,.workflow-next,.workflow-scope { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+      .workflow-context { justify-content:space-between; padding:20px; background:var(--bg); border-radius:14px; }
+      .workflow-scope { margin-top:6px; }
+      .run-title .mono { font-size:16px; font-weight:600; }
+      .run-note,.next-detail,.ux-disabled-reason { color:var(--muted); font-size:12px; }
+      .run-note { margin-top:6px; }
+      .next-detail { max-width:32ch; }
+      .pipeline { display:flex; gap:8px; overflow:auto; padding:22px 2px; }
+      .stage { flex:1 0 auto; display:flex; align-items:center; justify-content:center; gap:7px; font-size:13px; }
+      .stage .k { border-radius:50%; background:var(--chip); width:24px; height:24px; line-height:24px; font-size:12px; }
+      .stage[data-state=done] .k { color:var(--ok); }
+      .stage[data-state=blocked] .k { background:var(--err); color:var(--panel); }
+      .stage:is([data-state=running],[data-state=ready]) .k { background:var(--accent); color:var(--panel); }
+      .stage:is([data-state=idle],[data-state=not-applicable]),.diagnostic-tab,.tertiary-action { color:var(--muted); }
+      .tab-group-label { position:absolute; clip-path:inset(50%); }
+      .diagnostic-first { margin-left:auto; }
+      [data-ux-busy=true] { cursor:progress !important; opacity:.7; }
+      [data-ux-busy=true]::after { content:" ↻"; }
     `;
     document.head.appendChild(style);
   }
@@ -268,14 +259,12 @@
       `<button type="button" class="action" id="workflowNextAction" data-next-kind="${esc(next.kind)}" data-next-target="${esc(next.target || "")}" data-next-tab="${esc(next.tab || "")}">${esc(next.label)}</button>`;
     node.innerHTML = `
       <div>
-        <div class="eyebrow">当前工作对象</div>
         <div class="run-title">${identity}</div>
         <div class="workflow-scope"><span class="chip">模式 <b>${esc(mode)}</b></span>${stage}${lineage}</div>
         <div class="run-note">${esc(state.stageNote || (state.hasRun ? "选择下方工作流步骤查看对应证据。" : "配置任务参数后先运行只读预检。"))}</div>
       </div>
       <div class="workflow-next" data-kind="${next.kind === "terminal" ? "terminal" : next.id.includes("failed") ? "error" : "action"}">
-        <div class="eyebrow">推荐下一步</div>
-        <div class="next-label">${esc(next.label)}</div>
+        ${nextButton ? "" : `<b>${esc(next.label)}</b>`}
         <div class="next-detail">${esc(next.detail)}</div>
         ${nextButton}
       </div>`;
@@ -290,9 +279,8 @@
       const badge = status === "done" ? "✓" : status === "running" ? "▶" : status === "blocked" ? "✕" : status === "not-applicable" ? "—" : "";
       const current = ["ready", "running", "blocked"].includes(status) ? ' aria-current="step"' : "";
       return `<button type="button" class="stage journey-stage" data-workflow-step="${key}" data-state="${status}"${current}
-        aria-label="${esc(`${index + 1}. ${label} · ${status}`)}">
-        <div class="badge">${badge}</div><div class="k">${index + 1}/7</div>
-        <div class="n">${esc(label)}</div><div class="d">${esc(stepDescription(key, status))}</div>
+        title="${esc(stepDescription(key, status))}" aria-label="${esc(`${index + 1}. ${label} · ${status}`)}">
+        <span class="k">${badge || index + 1}</span>${esc(label)}
       </button>`;
     }).join("");
   }
@@ -329,9 +317,7 @@
   }
 
   function focusPrepare(preflight = false) {
-    if (!guardReviewNavigation()) return;
-    const section = $("taskProfile")?.closest("section");
-    section?.scrollIntoView({ behavior: "smooth", block: "start" });
+    showView("prepare");
     const target = preflight ? $("preflightTask") : $("taskProfile");
     setTimeout(() => target?.focus(), 250);
   }
@@ -393,16 +379,6 @@
     list.querySelectorAll(".run").forEach((run) => {
       run.setAttribute("role", "option");
       run.tabIndex = run.dataset.run === selectedRun ? 0 : -1;
-      if (!run.querySelector(".stage-line")) {
-        const meta = document.createElement("div");
-        meta.className = "stage-line";
-        const summary = runs.find((item) => item.run_id === run.dataset.run);
-        const stage = summary?.stage;
-        meta.innerHTML = stage
-          ? `<span class="chip ${stage.state === "blocked" ? "err" : stage.state === "done" ? "ok" : "warn"}">${esc(stage.key)}</span><span class="muted">${esc(stage.note || "")}</span>`
-          : `<span class="muted">暂无阶段证据</span>`;
-        run.appendChild(meta);
-      }
     });
   }
 
@@ -446,7 +422,10 @@
   function syncPrepareControls() {
     const save = $("saveProfile"), preflight = $("preflightTask"), launch = $("launchTask");
     if (save) save.textContent = "保存预设";
-    if (preflight) preflight.textContent = currentPreflight ? "重新运行预检" : "运行预检";
+    if (preflight) {
+      preflight.textContent = currentPreflight ? "重新运行预检" : "运行预检";
+      preflight.classList.toggle("secondary", Boolean(currentPreflight));
+    }
     if (launch) launch.textContent = "启动翻译任务";
 
     let hint = $("launchHint");
@@ -512,6 +491,18 @@
   }
 
   function installNavigationGuards() {
+    // Hiding a view preserves its DOM. Replacing the run or switching resource
+    // roots would discard the editor, so ask before those changes.
+    $("launchTask")?.addEventListener("click", (event) => {
+      if (!guardReviewNavigation()) {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+    }, true);
+    $("taskVariant")?.addEventListener("change", (event) => {
+      if (!guardReviewNavigation()) {
+        event.target.value = selectedVariant; event.stopImmediatePropagation();
+      }
+    }, true);
     $("tabs")?.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-tab]");
       if (!button || button.dataset.tab === activeTab) return;
@@ -620,8 +611,7 @@
   }
 
   function wrapLegacyRenderers() {
-    const legacyPipeline = renderPipeline;
-    renderPipeline = function() { legacyPipeline(); refreshUx(); };
+    renderPipeline = refreshUx;
 
     const legacyTabs = renderTabs;
     renderTabs = function() { legacyTabs(); decorateTabs(); };

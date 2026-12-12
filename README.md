@@ -10,7 +10,7 @@ Game Localizer 是一套面向游戏文本的本地化流水线，而不是单�
 
 <p align="center">
   <img src="assets/dashboard-overview.png"
-       alt="Game Localizer Dashboard — Prepare, Preflight, Run, Validate, Repair, Build and Publish workflow">
+       alt="Game Localizer 本地工作台，新建翻译任务与最近运行记录">
 </p>
 
 项目于 2026 年 8 月正式开源，但这套工作流并非从开源当月才开始形成，而是源于对《坦克世界》（Mir Tankov）俄服中文本地化的多年持续维护，并将多次真实游戏版本更新中验证过的实践抽象为可复用框架。相关汉化资源与发布元数据继续独立维护在 [`tanki-i18n-metadata`](https://github.com/AllenXiao95/tanki-i18n-metadata)，以便将可自由复用的框架代码与游戏特定内容、发布数据保持边界清晰。

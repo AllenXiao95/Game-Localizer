@@ -7,225 +7,287 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f6f7f9; --panel: #ffffff; --border: #e3e6ea; --fg: #1b1f24;
-    --muted: #656d76; --accent: #2f6feb; --ok: #1a7f37; --warn: #9a6700;
-    --err: #cf222e; --chip: #eef1f4; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --bg:#f7f6f2; --panel:#fffefa; --border:#e4e2db; --fg:#272723; --muted:#6d6b63; --chip:#eeede7;
+    --accent:#bc532f; --ok:#217451; --warn:#95610e; --err:#b0352c;
+    --mist:#f2e7d9; --hill:#d8b694; --ridge:#916449;
+    --mono:ui-monospace, SFMono-Regular, Consolas, monospace;
+    --serif:Georgia, "Noto Serif CJK SC", "Songti SC", SimSun, serif;
   }
-  @media (prefers-color-scheme: dark) {
+  @media (prefers-color-scheme:dark) {
     :root {
-      --bg: #0d1117; --panel: #161b22; --border: #2a313a; --fg: #e6edf3;
-      --muted: #8b949e; --accent: #4c8dff; --ok: #3fb950; --warn: #d29922;
-      --err: #f85149; --chip: #21262d;
+      --bg:#1e1e1c; --panel:#252523; --border:#41413e; --fg:#f2f0ea; --muted:#b3b1a9; --chip:#33332f;
+      --accent:#ed9675; --ok:#72cfac; --warn:#efbb61; --err:#fc978e;
+      --mist:#564637; --hill:#966749; --ridge:#d29c74;
     }
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg);
-         font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
-  a { color: var(--accent); }
-  header { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
-           display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-  header h1 { margin: 0; font-size: 16px; font-weight: 650; }
-  .grow { flex: 1; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px;
-          background: var(--chip); font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.err { color: var(--err); }
-  .chip b { color: var(--fg); font-weight: 600; }
-  main { padding: 18px 20px 48px; max-width: 1400px; margin: 0 auto; }
-  section { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-            padding: 16px; margin-bottom: 16px; }
-  section > h2 { margin: 0 0 12px; font-size: 13px; letter-spacing: .04em; text-transform: uppercase;
-                 color: var(--muted); font-weight: 650; }
-  .rowflex { display: flex; flex-wrap: wrap; gap: 10px; }
-  .pipeline { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
-  .stage { flex: 1 0 130px; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
-           background: var(--bg); position: relative; }
-  .stage .k { font-size: 12px; color: var(--muted); }
-  .stage .n { font-weight: 620; margin: 2px 0 3px; }
-  .stage .d { font-size: 12px; color: var(--muted); line-height: 1.45; }
-  .stage[data-state="done"] { border-color: var(--ok); }
-  .stage[data-state="running"] { border-color: var(--accent); }
-  .stage[data-state="blocked"] { border-color: var(--err); }
-  .stage .badge { position: absolute; top: 8px; right: 9px; font-size: 11px; }
-  .layout { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 16px; align-items: start; }
-  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
-  .runlist { max-height: 70vh; overflow: auto; }
-  .run { padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 7px;
-         cursor: pointer; background: var(--bg); }
-  .run:hover { border-color: var(--accent); }
-  .run[aria-selected="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
-  .run .id { font-family: var(--mono); font-size: 13px; font-weight: 600; word-break: break-all; }
-  .run .meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
-  .bar { height: 6px; border-radius: 999px; background: var(--chip); overflow: hidden; margin-top: 6px; }
-  .bar > i { display: block; height: 100%; background: var(--ok); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
-  td.mono, .mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
-  /* 长列表一律固定高度滚动。真实数据量级：2936 条 QA、198 个文件、3660 个批次事件 ——
-     不封顶的话页面会长到几万像素，滚动条完全失去参照，而且表头一滚就没了，
-     底下几百行不知道哪列是哪列。`.scroll` 此前只做横向，纵向是敞开的。 */
-  .scroll { overflow: auto; max-height: 420px; overscroll-behavior: contain; }
-  .scroll.tall { max-height: min(62vh, 680px); }
-  .scroll.short { max-height: 230px; }
-  /* 少数天然只有几行的表（制品元数据之类），封顶反而多一条没用的滚动边界 */
-  .scroll.free { max-height: none; }
-  /* 固定高度下表头必须钉住 */
-  .scroll table { border-collapse: separate; border-spacing: 0; }
-  .scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--panel);
-                     box-shadow: inset 0 -1px 0 var(--border); }
-  .scroll td { border-bottom: 1px solid var(--border); }
-  .scroll th { border-bottom: none; }
-  .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
-  .tabs button { border: 1px solid var(--border); background: var(--bg); color: var(--fg);
-                 padding: 5px 12px; border-radius: 7px; cursor: pointer; font-size: 13px; }
-  .tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  input, select, textarea { background: var(--bg); color: var(--fg); border: 1px solid var(--border);
-                  border-radius: 7px; padding: 5px 9px; font: inherit; }
-  textarea { width: 100%; min-height: 76px; resize: vertical; line-height: 1.6; }
-  button[disabled] { opacity: .55; cursor: not-allowed; }
-  /* 审查视图：diff 与高亮。深浅两套都靠 color-mix 从既有变量派生，不新增色值。 */
-  ins { background: color-mix(in srgb, var(--ok) 20%, transparent); text-decoration: none; }
-  del { background: color-mix(in srgb, var(--err) 20%, transparent); }
-  mark.hl-term { background: color-mix(in srgb, var(--warn) 32%, transparent); color: inherit; }
-  mark.hl-ph { background: color-mix(in srgb, var(--accent) 26%, transparent); color: inherit;
-               font-family: var(--mono); }
-  .visible-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
-  .newline-marker { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
-                    border-radius: 4px; padding: 0 3px; font-size: 11px; user-select: none; }
-  .reviewgrid { display: grid; grid-template-columns: minmax(260px, 420px) 1fr; gap: 16px;
-                align-items: start; }
-  @media (max-width: 1000px) { .reviewgrid { grid-template-columns: 1fr; } }
-  .queue { max-height: min(62vh, 680px); overflow: auto; overscroll-behavior: contain; }
-  .qitem { padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
-           margin-bottom: 7px; cursor: pointer; background: var(--bg); }
-  .qitem:hover { border-color: var(--accent); }
-  .qitem[aria-selected="true"] { border-color: var(--accent);
-           background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
-  /* 已修复：整条淡绿 + 左侧色条。它们被排到列表底部，颜色是为了在滚到底时
-     一眼分清「做完的」与「还没碰的」，而不是让人再读一遍状态文字。 */
-  .qitem.done { border-left: 3px solid var(--ok);
-                background: color-mix(in srgb, var(--ok) 8%, var(--bg)); }
-  .qitem.done .src { color: color-mix(in srgb, var(--ok) 55%, var(--muted)); }
-  .qitem.done[aria-selected="true"] {
-           background: color-mix(in srgb, var(--ok) 16%, var(--panel)); }
-  .difftext { padding: 8px; border: 1px solid var(--border); border-radius: 8px;
-              line-height: 1.7; word-break: break-word; }
-  .qitem .src { font-size: 12px; color: var(--muted); word-break: break-word; }
-  .qitem .var { margin-top: 4px; font-size: 13px; word-break: break-word; }
-  .keys { font-size: 12px; color: var(--muted); border-top: 1px solid var(--border);
-          padding-top: 8px; margin-top: 10px; }
-  .keys kbd { background: var(--chip); border-radius: 4px; padding: 1px 5px;
-              font-family: var(--mono); font-size: 11px; }
-  button.action { border: 1px solid var(--accent); background: var(--accent); color: #fff;
-                  border-radius: 7px; padding: 6px 12px; cursor: pointer; font: inherit; }
-  button.secondary { background: var(--bg); color: var(--fg); border-color: var(--border); }
-  .taskgrid { display: grid; grid-template-columns: minmax(160px, .8fr) minmax(160px, .7fr)
-              minmax(280px, 2fr) minmax(110px, .5fr); gap: 10px; align-items: end; }
-  .taskgrid label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
-  .taskgrid input, .taskgrid select { width: 100%; box-sizing: border-box; }
-  @media (max-width: 900px) { .taskgrid { grid-template-columns: 1fr; } }
-  pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 11px;
-        overflow: auto; max-height: 460px; font-family: var(--mono); font-size: 12px; margin: 0; }
-  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
-  .kv dt { color: var(--muted); } .kv dd { margin: 0; word-break: break-all; }
-  .muted { color: var(--muted); }
-  .sev-error { color: var(--err); font-weight: 600; }
-  .sev-warning { color: var(--warn); font-weight: 600; }
-  .empty { color: var(--muted); padding: 14px; text-align: center; }
-  .note { font-size: 12px; color: var(--muted); border-left: 3px solid var(--border);
-          padding: 6px 0 6px 10px; margin-top: 10px; }
-  .workergrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-                gap: 10px; margin: 12px 0 16px; }
-  .worker-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
-                 background: var(--bg); min-width: 0; }
-  .worker-card .title { display: flex; align-items: center; justify-content: space-between;
-                        gap: 8px; margin-bottom: 5px; }
-  .worker-card .resource { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .file-progress { min-width: 150px; }
-  .file-progress .bar { margin-top: 3px; }
+  * { box-sizing:border-box; min-width:0; }
+  body { margin:0; color:var(--fg); background:var(--panel); display:grid; grid-template-columns:252px 1fr;
+         font:14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif; }
+  a { color:var(--accent); }
+  button, input, select, textarea { color:inherit; font:inherit; }
+  button, summary, select, input[type=checkbox] { cursor:pointer; }
+  button { border:1px solid transparent; background:none; padding:7px 12px; border-radius:9px; }
+  button:hover:not(:disabled), .run:hover, .qitem:hover { background:var(--chip); }
+  button:disabled, select:disabled { opacity:.55; cursor:not-allowed; }
+  :focus-visible, .menu:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+  svg:not(.brand svg,.landscape) { width:18px; height:18px; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.7; flex:none; }
+  aside { display:flex; flex-direction:column; position:sticky; top:0; height:100dvh; background:var(--bg); border-right:1px solid var(--border); padding:0 14px; }
+  .brand, header, nav button, .refresh, .rail-footer, .actions, .intro, .rowflex, .title, .stage-line { display:flex; align-items:center; gap:10px; }
+  .brand { padding:0 10px; font:600 20px var(--serif); letter-spacing:-.5px; height:76px; flex:none; }
+  .brand svg { width:29px; color:var(--accent); }
+  nav button { width:100%; padding:10px 13px; gap:13px; margin:2px 0; }
+  nav button[aria-current] { background:var(--chip); font-weight:600; }
+  nav button[aria-current] svg, .warn { color:var(--accent); }
+  aside h2 { margin:28px 10px 8px; font-size:12px; font-weight:500; color:var(--muted); }
+  #runCount { float:right; }
+  .runlist { max-height:70vh; overflow:auto; }
+  .runlist .empty { padding:8px 10px; text-align:left; font-size:13px; }
+  .run, .qitem { padding:10px 12px; border-radius:10px; cursor:pointer; overflow-wrap:anywhere; }
+  [data-view=run] .run[aria-selected=true], .qitem[aria-selected=true] { background:color-mix(in srgb,var(--accent) 10%,transparent); }
+  .run .id { font-weight:550; }
+  .meta { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+  .meta, .stage-line { font-size:12px; color:var(--muted); margin-top:4px; }
+  .bar { height:4px; border-radius:4px; background:var(--chip); overflow:hidden; margin-top:6px; }
+  .bar i { display:block; height:100%; background:var(--ok); }
+  .rail-footer { margin-top:auto; padding:16px 9px; align-items:start; flex-direction:column; border-top:1px solid var(--border); gap:5px; }
+  #clock, .refresh, #localeToggle { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+  header { min-height:66px; padding:12px 32px; border-bottom:1px solid var(--border); gap:16px; }
+  #projectChip { overflow-wrap:anywhere; color:var(--muted); font-size:13px; }
+  #projectChip b { font-weight:600; color:var(--fg); }
+  #projectChip b::after { content:"/"; color:var(--muted); opacity:.55; margin:0 10px; }
+  .grow { flex:1; }
+  .run .stage-line { display:block; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+  .refresh, #localeToggle { flex:none; gap:8px; }
+  #localeToggle { border-color:var(--border); }
+  #autoRefresh { margin:0; width:28px; height:16px; appearance:none; background:var(--muted); border-radius:10px; padding:3px; }
+  #autoRefresh::before { content:""; display:block; background:var(--panel); width:10px; height:10px; border-radius:50%; }
+  #autoRefresh:checked { background:var(--ok); }
+  #autoRefresh:checked::before { transform:translateX(12px); }
+  .menu, .chip:empty, #taskStatus:empty { display:none; }
+  main { max-width:1180px; padding:42px clamp(24px,5vw,76px) 64px; margin:auto; overflow-wrap:anywhere; }
+  [data-view=prepare] main { max-width:956px; padding-top:clamp(38px,7vh,92px); }
+  h1 { font:600 34px/1.35 var(--serif); letter-spacing:-.03em; margin:0 0 22px; }
+  .intro { justify-content:space-between; margin-bottom:26px; }
+  .intro h1 { margin-bottom:9px; }
+  .intro p { margin:0; color:var(--muted); font-size:15px; }
+  .landscape { width:30%; max-width:230px; flex:none; align-self:end; }
+  .sheet { background:var(--panel); border:1px solid var(--border); border-radius:18px; box-shadow:0 3px 12px #261c0a06; padding:26px 30px; }
+  .taskgrid { display:grid; grid-template-columns:1fr 1fr; gap:20px 22px; align-items:end; }
+  .taskgrid label { display:grid; gap:8px; font-weight:550; font-size:13px; }
+  .wide { grid-column:1 / -1; }
+  .source { position:relative; color:var(--muted); }
+  .source svg { position:absolute; top:13px; left:14px; }
+  #taskSource { padding-left:43px; color:var(--fg); }
+  input, select, textarea { background:var(--panel); color:var(--fg); border:1px solid var(--border); border-radius:9px; padding:7px 10px; max-width:100%; }
+  .taskgrid :is(input,select) { font-size:14px; font-weight:400; height:44px; width:100%; padding-inline:12px; }
+  textarea { width:100%; min-height:90px; resize:vertical; }
+  summary { color:var(--muted); font-size:13px; width:fit-content; }
+  summary:hover { color:var(--fg); }
+  #advanced { margin-block:22px; }
+  #advanced .taskgrid { margin-top:16px; }
+  .actions { border-top:1px solid var(--border); padding-top:22px; justify-content:flex-end; flex-wrap:wrap; }
+  #launchHint { order:-1; margin-right:auto; }
+  button.action { background:var(--fg); color:var(--panel); font-weight:550; padding:9px 17px; }
+  button.action:hover:not(:disabled) { background:color-mix(in srgb,var(--fg) 84%,var(--panel)); }
+  button.secondary, #launchTask:disabled, .actions:has(#launchTask:disabled) #preflightTask:disabled { background:var(--panel); color:var(--fg); border-color:var(--border); }
+  button.secondary:hover:not(:disabled) { background:var(--chip); }
+  .actions:has(#launchTask:disabled) #preflightTask:not(:disabled) { background:var(--fg); color:var(--panel); border-color:var(--fg); }
+  #taskMessage:not(:empty), #preflightPanel { margin-top:16px; }
+  #taskStatus, #about { margin-top:22px; color:var(--muted); font-size:13px; }
+  #taskStatus { padding:14px 0 0; border:0; border-top:1px solid var(--border); }
+  .rowflex, .title, .stage-line { flex-wrap:wrap; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:var(--chip); color:var(--muted); font-size:12px; max-width:100%; }
+  .chip.ok { color:var(--ok); } .chip.warn { color:var(--warn); } .chip.err { color:var(--err); }
+  .chip:is(.ok,.warn,.err) { background:color-mix(in srgb,currentColor 9%,transparent); }
+  .chip b { color:var(--fg); font-weight:600; }
+  .tabs { display:flex; gap:4px; flex-wrap:wrap; border-bottom:1px solid var(--border); margin-bottom:22px; }
+  .tabs button { border-radius:6px 6px 0 0; border-bottom:2px solid transparent; color:var(--muted); padding:9px 12px; }
+  .tabs button[aria-selected=true] { border-bottom-color:var(--accent); color:var(--fg); font-weight:600; }
+  .summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,246px),1fr)); gap:12px; }
+  .summary-grid > div,.worker-card { border:1px solid var(--border); border-radius:13px; padding:16px; }
+  .summary-grid h3 { margin:0; font-size:15px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:10px; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { color:var(--muted); font-weight:550; font-size:12px; white-space:nowrap; }
+  .mono { font-family:var(--mono); font-size:12px; word-break:break-all; }
+  .scroll { overflow:auto; max-height:420px; overscroll-behavior:contain; }
+  .scroll.tall { max-height:min(62vh,680px); }
+  .scroll.short { max-height:230px; }
+  .scroll.free { max-height:none; }
+  .scroll table { border-collapse:separate; border-spacing:0; }
+  .scroll thead th { position:sticky; top:0; z-index:1; background:var(--bg); }
+  pre { background:var(--bg); border-radius:9px; padding:12px; overflow:auto; max-height:460px; font:12px/1.6 var(--mono); }
+  .kv { display:grid; grid-template-columns:minmax(0,max-content) 1fr; gap:7px 16px; font-size:13px; }
+  .kv dd { margin:0; overflow-wrap:anywhere; }
+  .kv dt,.muted,.empty,.note,.keys,.qitem .src { color:var(--muted); }
+  .sev-error { color:var(--err); font-weight:600; }
+  .sev-warning { color:var(--warn); font-weight:600; }
+  .empty { padding:12px; text-align:center; font-size:13px; }
+  .note, .keys { font-size:12px; border-left:3px solid var(--border); padding:6px 0 6px 10px; margin-top:12px; }
+  .workergrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:10px; margin:12px 0 16px; }
+  .worker-card .title { justify-content:space-between; margin-bottom:5px; }
+  .worker-card .resource { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .file-progress { min-width:150px; }
+  ins { background:color-mix(in srgb,var(--ok) 20%,transparent); text-decoration:none; }
+  del { background:color-mix(in srgb,var(--err) 20%,transparent); }
+  mark.hl-term { background:color-mix(in srgb,var(--warn) 32%,transparent); color:inherit; }
+  mark.hl-ph { background:color-mix(in srgb,var(--accent) 26%,transparent); color:inherit; font-family:var(--mono); }
+  .visible-text { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+  .newline-marker, kbd { color:var(--accent); background:var(--chip); border-radius:4px; padding:1px 4px; font-size:11px; user-select:none; }
+  .reviewgrid { display:grid; grid-template-columns:minmax(240px,36%) 1fr; gap:16px; align-items:start; }
+  .queue { max-height:min(62vh,680px); overflow:auto; overscroll-behavior:contain; }
+  .qitem, .difftext { padding:10px; border:1px solid var(--border); border-radius:8px; margin-bottom:7px; }
+  .qitem.done { border-left:3px solid var(--ok); background:color-mix(in srgb,var(--ok) 9%,var(--bg)); }
+  .qitem.done[aria-selected=true] { background:color-mix(in srgb,var(--ok) 18%,var(--panel)); }
+  .qitem .src { font-size:12px; }
+  .qitem .var { margin-top:4px; font-size:13px; }
+  @media(max-width:980px) {
+    body { display:block; }
+    .menu { display:flex; position:relative; padding:5px; }
+    #menuToggle { position:absolute; inset:0; width:100%; height:100%; opacity:0; margin:0; }
+    aside { display:none; position:absolute; top:66px; z-index:5; width:min(330px,100%); height:auto;
+            box-shadow:0 12px 28px #16140e20; border-radius:0 0 14px 0; }
+    body:has(#menuToggle:checked) aside { display:flex; }
+    .runlist { max-height:28vh; }
+    .pipeline { scroll-snap-type:x proximity; }
+    .stage { scroll-snap-align:start; }
+    .reviewgrid { grid-template-columns:1fr; }
+  }
+  @media(max-width:620px) {
+    header { gap:8px; padding:10px; flex-wrap:wrap; }
+    #projectChip { order:1; flex-basis:100%; padding:3px 8px; }
+    main, [data-view=prepare] main { padding:30px 16px; }
+    h1 { font-size:26px; }
+    .intro p { font-size:13px; }
+    .sheet { padding:18px; }
+    .taskgrid { grid-template-columns:1fr; gap:14px; }
+    #launchHint { flex-basis:100%; }
+    .actions button { flex:1; padding-inline:8px; font-size:13px; }
+    .rowflex > *, .reviewgrid > * { max-width:100%; }
+  }
 </style>
 </head>
-<body>
+<body data-view="prepare">
+<aside id="sidebar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
+      <path d="M16 1 30 8v5l-14 7-5-2.5 14-7L16 6 7 10.5v10L16 25l9-4.5V18l5-2.5v8L16 31 2 24V8z"/>
+    </svg>
+    Game Localizer
+  </div>
+  <nav>
+    <button type="button" data-open="prepare" id="newTask" aria-current="page">
+      <svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>新建翻译任务
+    </button>
+    <button type="button" data-open="run">
+      <svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>运行详情
+    </button>
+    <button type="button" data-open="tm">
+      <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>翻译记忆库
+    </button>
+    <button type="button" data-open="history" id="historyLink">
+      <svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>变更历史
+    </button>
+  </nav>
+  <h2>最近运行<span id="runCount"></span></h2>
+  <div class="runlist" id="runlist"><div class="empty">载入中…</div></div>
+  <div class="rail-footer">
+    <span id="tmChip"></span>
+    <span id="clock"></span>
+  </div>
+</aside>
+<div id="workspace">
 <header>
-  <h1>Localizer 观测面板</h1>
-  <span class="chip" id="projectChip">载入中…</span>
-  <span class="chip" id="tmChip"></span>
+  <label class="menu" for="menuToggle">
+    <input id="menuToggle" type="checkbox" aria-label="切换导航" aria-controls="sidebar">
+    <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+  </label>
+  <span id="projectChip">载入中…</span>
   <span class="grow"></span>
-  <span class="chip" id="clock"></span>
-  <label class="chip"><input type="checkbox" id="autoRefresh" checked> 自动刷新 5s</label>
+  <label class="refresh"><input type="checkbox" id="autoRefresh" checked> 自动刷新 5s</label>
 </header>
-
 <main>
-  <section>
-    <h2>启动本地任务</h2>
-    <div class="taskgrid">
-      <label>任务预设
-        <select id="taskProfile"><option value="">临时配置（不套用预设）</option></select>
-      </label>
-      <label>资源环境
-        <select id="taskVariant"><option value="">单一资源目录</option></select>
-      </label>
-      <label>游戏版本
-        <input id="taskVersion" autocomplete="off" placeholder="例如 1.44.0.0">
-      </label>
-      <label>源文件或源目录（运行机器上的绝对/相对路径）
-        <input id="taskSource" autocomplete="off" placeholder="D:\\Games\\...\\lc_messages 或单个 .mo">
-      </label>
-      <label>构建模式
-        <select id="taskMode"><option value="preview">preview</option><option value="release">release</option></select>
-      </label>
-      <label>预设名称（保存时使用）
-        <input id="profileName" autocomplete="off" placeholder="例如 WOT RU 正式包">
-      </label>
-      <label>run_id（留空自动生成）
-        <input id="taskRunId" autocomplete="off" placeholder="自动生成">
-      </label>
-      <label>.env 文件（可选，留空使用项目自动发现）
-        <input id="taskDotenv" autocomplete="off" placeholder="D:\\workspace\\project\\.env">
-      </label>
-      <div class="rowflex" style="grid-column:span 2">
-        <button class="action secondary" id="saveProfile" type="button">保存 / 更新预设</button>
-        <button class="action secondary" id="preflightTask" type="button">分析待翻译内容</button>
+  <section id="preparePanel">
+    <div class="intro">
+      <div>
+        <h1>新建翻译任务</h1>
+        <p>选择游戏资源，预检后即可开始翻译。</p>
+      </div>
+      <svg class="landscape" viewBox="0 0 222 82" shape-rendering="crispEdges" aria-hidden="true">
+        <circle fill="var(--accent)" cx="144" cy="40" r="25"/>
+        <path fill="var(--mist)" d="M4 74h15v-4h9v-5h8v-6h9v-5h9v-6h7v-5h8v6h8v5h6v6h11v-7h6v-6h6v-7h6v-6h7v-8h9v9h5v6h5v6h7v7h10v7h17v9h19v6H4z"/>
+        <path fill="var(--hill)" d="M18 77v-4h22v-5h11v-4h9v-6h12v-5h9v-6h8v-6h9v7h6v6h7v7h9v6h14v-5h10v-5h7v-5h6v-4h12v6h12v7h8v6h9v5h10v5z"/>
+        <path fill="var(--ridge)" d="M40 78v-4h27v-3h14v-4h13v-4h18v5h8v4h12v-4h10v-5h9v-4h9V43h-2v-8h4v4h4V25h-2v-6h3v3h4v-3h3v3h4v-3h3v6h-2v14h4v-4h4v8h-2v18h8v6h6v5h10v4h11v2z"/>
+        <path fill="var(--ridge)" d="M172 19V3h2v16zM69 75V64h-5v-4h3v-5h2v-4h2v4h2v5h3v4h-5v11zM198 74V60h-6v-4h3v-5h2v-5h3v5h2v5h3v4h-5v14z"/>
+        <path fill="var(--accent)" d="M174 3h15v3h-4v2h4v3h-15zM35 29h6v3h3v-3h5v2h-4v3h-5v-3h-5zM52 20h5v2h2v-2h5v2h-4v2h-4v-2h-4z"/>
+        <path fill="var(--panel)" d="M170 62V51h2v-2h4v2h2v11zM171 34v-5h3v5z"/>
+      </svg>
+    </div>
+    <div class="sheet">
+      <div class="taskgrid">
+        <label class="wide">源文件或源目录
+          <span class="source">
+            <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11H3zm0-8h18"/></svg>
+            <input id="taskSource" autocomplete="off" placeholder="运行机器上的绝对或相对路径">
+          </span>
+        </label>
+        <label>任务预设
+          <select id="taskProfile"><option value="">临时配置（不套用预设）</option></select>
+        </label>
+        <label>资源环境
+          <select id="taskVariant"><option value="">单一资源目录</option></select>
+        </label>
+        <label>游戏版本
+          <input id="taskVersion" autocomplete="off" placeholder="例如 1.44.0.0">
+        </label>
+        <label>构建模式
+          <select id="taskMode"><option value="preview">preview</option><option value="release">release</option></select>
+        </label>
+      </div>
+      <details id="advanced">
+        <summary>高级选项与预设</summary>
+        <div class="taskgrid">
+          <label>run_id（留空自动生成）
+            <input id="taskRunId" autocomplete="off" placeholder="自动生成">
+          </label>
+          <label>.env 文件（可选，留空使用项目自动发现）
+            <input id="taskDotenv" autocomplete="off" placeholder="D:\workspace\project\.env">
+          </label>
+          <label>预设名称（保存时使用）
+            <input id="profileName" autocomplete="off" placeholder="例如 WOT RU 正式包">
+          </label>
+          <button class="action secondary" id="saveProfile" type="button">保存 / 更新预设</button>
+        </div>
+      </details>
+      <div class="actions">
+        <button class="action" id="preflightTask" type="button">分析待翻译内容</button>
         <button class="action" id="launchTask" type="button" disabled>确认并启动</button>
-        <span class="chip" id="taskMessage"></span>
       </div>
     </div>
-    <div id="taskStatus" class="note">任务之间串行执行；单个任务会按 provider.concurrency 并行翻译不同资源文件，正式 TM 仍由主线程统一提交。预设不保存 API Token 或压缩密码；release 的 AES 密码从 project.yaml 指定的环境变量读取。release 构建通过后，可在“制品”页显式发布到全部已配置 target。</div>
-    <div id="preflightPanel" style="margin-top:12px"><div class="empty">启动前请先分析待翻译内容；预检不会调用模型或写入 TM。</div></div>
+    <div id="taskMessage" role="status"></div>
+    <div id="preflightPanel"><div class="empty">预检只读取资源和翻译记忆库，不调用模型。</div></div>
   </section>
-
-  <section>
-    <h2>流水线</h2>
+  <section id="runPanel" hidden>
+    <h1>运行详情</h1>
     <div class="pipeline" id="pipeline"></div>
-    <div class="note">
-      面板提供受控的本地任务启动，以及针对 QA 报告已识别问题的<b>单人定点修复</b>
-      （编辑落本地 TM 并留审计）。它不组织人工审核流程：没有审核队列、任务分发或多人审批；
-      批量人工翻译与校对统一在 ParaTranz（M5）完成。此处不提供
-      stage 变更入口；人工翻译与校对统一在 ParaTranz（M5）完成。
-      阶段状态由磁盘产物反推，不是运行态权威状态。
-    </div>
-  </section>
-
-  <div class="layout">
-    <section>
-      <h2>运行 <span class="chip" id="runCount"></span></h2>
-      <div class="runlist" id="runlist"><div class="empty">载入中…</div></div>
+    <section id="detailPanel">
+      <div class="tabs" id="tabs"></div>
+      <div id="tabBody"><div class="empty">左侧选择一次运行</div></div>
     </section>
-
-    <div>
-      <section id="detailPanel">
-        <h2>运行详情</h2>
-        <div class="tabs" id="tabs"></div>
-        <div id="tabBody"><div class="empty">左侧选择一次运行</div></div>
-      </section>
-
-      <section>
-        <h2>翻译记忆库</h2>
-        <div id="tmPanel"><div class="empty">载入中…</div></div>
-      </section>
-    </div>
-  </div>
+  </section>
+  <section id="projectStateSection" hidden>
+    <h1>项目状态</h1>
+    <div id="tmPanel"><div class="empty">载入中…</div></div>
+  </section>
+  <div id="taskStatus" class="note"></div>
+  <details id="about">
+    <summary>运行与审核说明</summary>
+    <p>任务之间串行执行；单个任务会按 provider.concurrency 并行翻译不同资源文件，正式 TM 仍由主线程统一提交。预设不保存 API Token 或压缩密码；release 的 AES 密码从 project.yaml 指定的环境变量读取。release 构建通过后，可在“制品”页显式发布到全部已配置 target。</p>
+    <p>面板提供受控的本地任务启动，以及针对 QA 报告已识别问题的<b>单人定点修复</b>（编辑落本地 TM 并留审计）。它不组织人工审核流程：没有审核队列、任务分发或多人审批；批量人工翻译与校对统一在 ParaTranz（M5）完成。此处不提供 stage 变更入口；人工翻译与校对统一在 ParaTranz（M5）完成。</p>
+    <p>阶段状态由磁盘产物反推，不是运行态权威状态。</p>
+  </details>
 </main>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -238,6 +300,28 @@ let taskProfiles = [], tasks = [], currentPreflight = null;
 let selectedVariant = new URLSearchParams(window.location.search).get("variant") || "";
 let qaFilter = { severity: "", code: "", q: "" };
 let qaOffset = 0;
+
+// Views keep their DOM mounted so tab changes never discard a draft.
+function showView(view) {
+  document.body.dataset.view = view;
+  $("preparePanel").hidden = view !== "prepare";
+  $("runPanel").hidden = view !== "run";
+  $("projectStateSection").hidden = !["tm", "history"].includes(view);
+  $("menuToggle").checked = false;
+  for (const link of document.querySelectorAll("[data-open]")) {
+    if (link.dataset.open === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  window.scrollTo(0, 0);
+}
+
+document.querySelector("nav").addEventListener("click", (event) => {
+  const view = event.target.closest("[data-open]")?.dataset.open;
+  if (!view) return;
+  const tab = document.querySelector(`[data-project-state="${view}"]`);
+  if (tab) tab.click();
+  else showView(view);
+});
 
 function variantLabel(name) {
   const key = String(name || "").toLowerCase();
@@ -293,6 +377,15 @@ function invalidatePreflight() {
   $("preflightPanel").innerHTML = `<div class="empty">参数已变化，请重新分析待翻译内容。</div>`;
 }
 
+function staleRows(entries) {
+  return `<div class="scroll short" style="margin-top:8px"><table><thead><tr>
+        <th>资源 / 键</th><th>旧源文</th><th>新源文</th><th>旧译文 / 来源</th></tr></thead><tbody>
+        ${(entries || []).map((entry) => `<tr><td class="mono">${esc(entry.relative_path)}<br>${esc(entry.logical_key)}</td>
+          <td>${esc(entry.old_source)}</td><td>${esc(entry.new_source)}</td>
+          <td>${esc(entry.old_translation)}<br><span class="chip">${esc(entry.origin)}</span></td></tr>`).join("")}
+      </tbody></table></div>`;
+}
+
 function renderPreflight() {
   const p = currentPreflight;
   if (!p) return;
@@ -313,12 +406,7 @@ function renderPreflight() {
   const stalePanel = stale.count ? `<div class="note" style="border-color:var(--err)">
       <b>需要人工确认：${num(stale.count)} 条 formal 记录对应的游戏源文已更新。</b><br>
       继续前会备份 SQLite TM，再退休这些旧记录；新译文仍由本次资源和 checkpoint 接管。
-      <div class="scroll short" style="margin-top:8px"><table><thead><tr>
-        <th>资源 / 键</th><th>旧源文</th><th>新源文</th><th>旧译文 / 来源</th></tr></thead><tbody>
-        ${stale.entries.map((entry) => `<tr><td class="mono">${esc(entry.relative_path)}<br>${esc(entry.logical_key)}</td>
-          <td>${esc(entry.old_source)}</td><td>${esc(entry.new_source)}</td>
-          <td>${esc(entry.old_translation)}<br><span class="chip">${esc(entry.origin)}</span></td></tr>`).join("")}
-      </tbody></table></div>
+      ${staleRows(stale.entries)}
       <div class="rowflex" style="margin-top:8px">
         <button class="action" id="confirmPreflightStale" type="button">备份并退休旧记录</button>
         <span class="muted" id="confirmPreflightStaleMsg">确认后需重新预检，防止计划在 TM 变更后失效。</span>
@@ -437,7 +525,7 @@ function publishSummary(target) {
 function renderTaskStatus() {
   const latest = tasks[0];
   if (!latest) {
-    $("taskStatus").textContent = `当前 ${variantLabel(selectedVariant)} 暂无任务记录。`;
+    $("taskStatus").textContent = "";
     return;
   }
   const gate = latest.result?.quality_gate;
@@ -581,7 +669,7 @@ function renderPipeline() {
 /* ------------------------------------------------------------------- runs */
 
 function renderRuns() {
-  $("runCount").textContent = `${runs.length} 次`;
+  $("runCount").textContent = num(runs.length);
   if (!runs.length) {
     $("runlist").innerHTML = `<div class="empty">工作区与输出目录下暂无运行记录</div>`;
     return;
@@ -594,10 +682,10 @@ function renderRuns() {
       : "";
     return `<div class="run" data-run="${esc(r.run_id)}"
               aria-selected="${r.run_id === selectedRun}">
-      <div class="id">${esc(r.run_id)}</div>
-      <div class="meta">${r.modes.map((m) => `<span class="chip">${m}</span>`).join(" ")} ${gate}
+      <div class="id" data-i18n-raw>${esc(r.run_id)}</div>
+      <div class="meta">${r.modes.map((m) => `<span class="chip">${esc(m)}</span>`).join(" ")} ${gate}
         ${r.task?.parent_run_id ? `<span class="chip">↳ ${esc(r.task.parent_run_id)}</span>` : ""}</div>
-      <div class="meta">${esc(r.stage?.note || "")}</div>
+      <div class="stage-line" title="${esc(r.stage?.note || "")}">${esc(r.stage?.key || "暂无阶段证据")}${r.stage?.note ? " · " + esc(r.stage.note) : ""}</div>
       ${p ? `<div class="bar"><i style="width:${p.percent}%"></i></div>
              <div class="meta">${num(p.succeeded)}/${num(p.total)} 成功 · ${p.percent}%</div>` : ""}
     </div>`;
@@ -606,10 +694,14 @@ function renderRuns() {
     el.addEventListener("click", () => selectRun(el.dataset.run)));
 }
 
-async function selectRun(runId) {
+async function selectRun(runId, open = true) {
+  if (open) showView("run");
+  if (selectedRun === runId && detail && activeTab === "review") return;
   selectedRun = runId;
   renderRuns();
-  detail = await api(`/api/runs/${encodeURIComponent(runId)}`);
+  const result = await api(`/api/runs/${encodeURIComponent(runId)}`);
+  if (runId !== selectedRun) return;
+  detail = result;
   renderPipeline();
   renderTabs();
   await renderTab();
@@ -708,13 +800,7 @@ function viewSummary() {
         <b>执行已暂停，等待确认 ${num(confirmation.count)} 条过期 formal 记录。</b><br>
         这是游戏资源更新后的源文漂移，不是 QA 仍在执行。确认后会先备份 TM、退休旧记录，
         再恢复同一 run_id；checkpoint 中已成功的译文不会重新请求 Provider。
-        <div class="scroll short" style="margin-top:8px"><table><thead><tr>
-          <th>资源 / 键</th><th>旧源文</th><th>新源文</th><th>旧译文 / 来源</th></tr></thead><tbody>
-          ${(confirmation.entries || []).map((entry) => `<tr>
-            <td class="mono">${esc(entry.relative_path)}<br>${esc(entry.logical_key)}</td>
-            <td>${esc(entry.old_source)}</td><td>${esc(entry.new_source)}</td>
-            <td>${esc(entry.old_translation)}<br><span class="chip">${esc(entry.origin)}</span></td></tr>`).join("")}
-        </tbody></table></div>
+        ${staleRows(confirmation.entries)}
         <div class="rowflex" style="margin-top:8px">
           <button class="action" id="confirmRunStale" type="button">备份、退休并继续原任务</button>
           <span class="muted" id="confirmRunStaleMsg">不会删除 checkpoint。</span>
@@ -722,10 +808,10 @@ function viewSummary() {
     : detail.task?.confirmation_error
       ? `<div class="note" style="border-color:var(--err)">无法生成 formal 确认清单：${esc(detail.task.confirmation_error)}</div>`
       : "";
-  return `<div class="rowflex" style="gap:24px">
-      <div style="flex:1 1 300px"><h3 style="font-size:13px;margin:0 0 8px">翻译进度</h3>${progress}</div>
-      <div style="flex:1 1 300px"><h3 style="font-size:13px;margin:0 0 8px">QA 与闸门</h3>${qa}</div>
-      <div style="flex:1 1 360px"><h3 style="font-size:13px;margin:0 0 8px">模型运行</h3>${runtime}</div>
+  return `<div class="summary-grid">
+      <div><h3>翻译进度</h3>${progress}</div>
+      <div><h3>QA 与闸门</h3>${qa}</div>
+      <div><h3>模型运行</h3>${runtime}</div>
     </div>${confirmPanel}${lineage}
     <div class="note">路径：<span class="mono">${esc(detail.paths.workspace || "—")}</span></div>`;
 }
@@ -1651,7 +1737,7 @@ function renderHeader() {
   const releaseChip = p.release_variant
     ? ` · 发布 <span class="mono">${esc(p.release_variant)}/${esc(p.release_env || "—")}</span>`
     : "";
-  $("projectChip").innerHTML = `<b>${esc(p.name)}</b> ${esc(p.source_locale)} → ${esc(p.target_locale)}
+  $("projectChip").innerHTML = `<b data-i18n-raw>${esc(p.name)}</b> ${esc(p.source_locale)} → ${esc(p.target_locale)}
     · ${esc(p.workflow_mode)}${variantChip}${releaseChip}`;
   const tm = overview.tm;
   $("tmChip").className = "chip " + (tm?.available ? (tm.authoritative ? "warn" : "ok") : "");
@@ -1659,18 +1745,26 @@ function renderHeader() {
     ? (tm.authoritative ? "TM 已是权威源" : "TM 影子库（非权威）") : "TM 未创建";
 }
 
-async function refresh() {
+async function refresh(initial = null) {
+  const variant = selectedVariant;
   try {
-    overview = await api("/api/overview");
+    const [summary, runData, taskData] = await Promise.all([
+      initial || api("/api/overview"), api("/api/runs"), api("/api/tasks"),
+    ]);
+    if (variant !== selectedVariant) return;
+    overview = summary;
     renderHeader(); renderTm();
-    runs = (await api("/api/runs")).runs;
-    tasks = (await api("/api/tasks")).tasks;
+    runs = runData.runs;
+    tasks = taskData.tasks;
     renderTaskStatus();
-    if (!selectedRun && runs.length) { await selectRun(runs[0].run_id); }
+    if (!selectedRun && runs.length) { await selectRun(runs[0].run_id, false); }
     else {
       renderRuns();
       if (selectedRun) {
-        detail = await api(`/api/runs/${encodeURIComponent(selectedRun)}`);
+        const id = selectedRun;
+        const result = await api(`/api/runs/${encodeURIComponent(id)}`);
+        if (variant !== selectedVariant || id !== selectedRun) return;
+        detail = result;
         // 审查视图不随轮询重绘：里面有未提交的编辑与光标位置。
         if (TAB_REBUILD[activeTab] !== false) await renderTab();
         else updateReviewCounters();
@@ -1695,9 +1789,9 @@ Promise.all([api("/api/task-profiles"), api("/api/overview")]).then(([profiles, 
   renderTaskProfiles(); bindTaskForm();
   if (!profiles.enabled) {
     $("saveProfile").disabled = true; $("preflightTask").disabled = true; $("launchTask").disabled = true;
-    $("taskStatus").textContent = "当前绑定地址不是回环地址，任务写接口已自动关闭；此面板仅展示运行状态。";
+    $("taskMessage").textContent = "当前绑定地址不是回环地址，任务写接口已自动关闭；此面板仅展示运行状态。";
   }
-  refresh();
+  refresh(initial);
 }).catch((err) => { $("clock").textContent = "初始化失败：" + err.message; });
 setInterval(() => { if ($("autoRefresh").checked) refresh(); }, 5000);
 </script>

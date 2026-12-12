@@ -73,9 +73,6 @@
     if (!tmPanel || $("projectStateTabs")) return;
     const section = tmPanel.parentElement;
     if (!section) return;
-    section.id = "projectStateSection";
-    const heading = section.querySelector("h2");
-    if (heading) heading.textContent = "项目状态";
     const tabs = document.createElement("div");
     tabs.className = "tabs";
     tabs.id = "projectStateTabs";
@@ -97,6 +94,7 @@
     historyState.view = view === "history" ? "history" : "tm";
     const tmPanel = $("tmPanel"), historyPanel = $("projectHistoryPanel");
     if (!tmPanel || !historyPanel) return;
+    showView(historyState.view);
     tmPanel.hidden = historyState.view !== "tm";
     historyPanel.hidden = historyState.view !== "history";
     document.querySelectorAll("[data-project-state]").forEach((button) =>
