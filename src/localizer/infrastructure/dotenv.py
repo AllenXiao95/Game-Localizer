@@ -95,12 +95,12 @@ def temporary_dotenv(
     _ordered, values = merged_dotenv(paths)
     original = {}
     applied = {}
-    for key, value in values.items():
-        if override or key not in os.environ:
-            original[key] = os.environ.get(key, _MISSING)
-            os.environ[key] = value
-            applied[key] = value
     try:
+        for key, value in values.items():
+            if override or key not in os.environ:
+                original[key] = os.environ.get(key, _MISSING)
+                os.environ[key] = value
+                applied[key] = value
         # 仅供调用方检查变量名，禁止记录该映射的 value。
         yield applied
     finally:

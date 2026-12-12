@@ -592,13 +592,7 @@ class DashboardServer:
 
         TM 是单写者，而且跑到一半的运行会读到半截数据。
         """
-        if not self.task_services:
-            return False
-        return any(
-            str(task.get("status")) in {"queued", "running"}
-            for service in self.task_services.values()
-            for task in service.list_tasks()
-        )
+        return any(service._local_busy() for service in self.task_services.values())
 
     @staticmethod
     def _variant_collectors(
