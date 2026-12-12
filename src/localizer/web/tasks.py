@@ -20,7 +20,9 @@ from typing import Any, Callable, Dict, Mapping, Optional
 from localizer.application.local_build import BuildMode
 from localizer.application.artifact import ReleaseBundle
 from localizer.application.publish import PublishOrchestrator
-from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMEntry
+from localizer.adapters.storage.sqlite_tm import (
+    SQLiteTranslationMemory, TMEntry, retirement_candidates,
+)
 from localizer.application.project_runner import ProjectRunner, StaleFormalEntryError
 from localizer.application.quality_gate import QualityGateError
 from localizer.config.models import ProjectConfig
@@ -62,23 +64,25 @@ def _process_start_time() -> str:
     """
     try:
         import psutil  # type: ignore
+        return str(psutil.Process(os.getpid()).create_time())
     except Exception:
-        pass
-    else:  # pragma: no cover —— 可选依赖，CI 不装
-        try:
-            return str(psutil.Process(os.getpid()).create_time())
-        except Exception:
-            pass
-    return _FALLBACK_PROCESS_TOKEN
+        return _FALLBACK_PROCESS_TOKEN
 
 
 def _contains(root: Path, candidate: Path) -> bool:
     """candidate 是否落在 root 之内（含 root 自身）。"""
-    try:
-        Path(candidate).relative_to(root)
-    except ValueError:
-        return False
-    return True
+    return Path(candidate).is_relative_to(root)
+
+
+def _source_path(value: object, *, label: str = "source_path") -> Path:
+    source = Path(str(value or "")).expanduser().resolve(strict=True)
+    if not source.is_file() and not source.is_dir():
+        raise ValueError(f"{label} must be an existing file or directory")
+    return source
+
+
+def _task_env(dotenv_path: Optional[str]):
+    return temporary_dotenv([Path(dotenv_path)] if dotenv_path else [], override=True)
 
 
 def _scope_pattern(relative: str, pattern: str) -> str:
@@ -128,8 +132,6 @@ class TaskProfileStore:
         if not self.path.is_file():
             return []
         try:
-            import json
-
             raw = json.loads(AtomicIO.read_text(self.path))
         except (OSError, UnicodeError, ValueError) as exc:
             raise ValueError(
@@ -153,11 +155,7 @@ class TaskProfileStore:
         profile_id = str(payload.get("id") or self._slug(name)).strip()
         if not _PROFILE_ID_RE.fullmatch(profile_id):
             raise ValueError("profile id must be a path-safe identifier")
-        source = Path(str(payload.get("source_path") or "")).expanduser().resolve(
-            strict=True
-        )
-        if not source.is_file() and not source.is_dir():
-            raise ValueError("source_path must be an existing file or directory")
+        source = _source_path(payload.get("source_path"))
         profile = {
             "id": profile_id,
             "name": name,
@@ -245,8 +243,7 @@ class TaskService:
         variant = self._validate_variant(payload)
         version, mode, source, dotenv_path = self._validated_request(payload)
         config = self._overridden_config(source, version)
-        dotenv_files = [Path(dotenv_path)] if dotenv_path else []
-        with temporary_dotenv(dotenv_files, override=True):
+        with _task_env(dotenv_path):
             runner = self.runner_factory(config)
             plan = runner.plan()
             runtime = None
@@ -296,45 +293,19 @@ class TaskService:
         with self._maintenance_lock:
             if self._is_busy():
                 raise ValueError("有任务正在运行；请等待结束后再修改共享 TM")
-            if run_id:
-                validate_run_id(run_id)
-                request_path = (
-                    self.config.paths.workspace / "runs" / run_id / "task-request.json"
-                )
-                previous = json.loads(AtomicIO.read_text(request_path))
-                if not isinstance(previous, Mapping):
-                    raise ValueError("task snapshot must be a JSON object")
-                if previous.get("status") not in {"failed", "waiting_confirmation"}:
-                    raise ValueError("run is not waiting for stale formal confirmation")
-                error = previous.get("error") or {}
-                if not isinstance(error, Mapping) or error.get("type") != "StaleFormalEntryError":
-                    raise ValueError("run is not blocked by stale formal entries")
-                self._validate_variant(previous)
-                version, mode, source, dotenv_path = self._validated_request(previous)
-                config = self._overridden_config(source, version)
-            else:
-                with self._lock:
-                    preflight = self._preflights.get(preflight_id)
-                if preflight is None:
-                    raise ValueError("unknown or expired preflight_id; run preflight again")
-                self._validate_variant(preflight)
-                version, mode, source, dotenv_path = self._validated_request(preflight)
-                config = self._overridden_config(source, version)
-
-            dotenv_files = [Path(dotenv_path)] if dotenv_path else []
-            with temporary_dotenv(dotenv_files, override=True):
+            request = self._stale_request(run_id) if run_id else self._preflight(preflight_id)
+            self._validate_variant(request)
+            version, mode, source, dotenv_path = self._validated_request(request)
+            config = self._overridden_config(source, version)
+            with _task_env(dotenv_path):
                 plan = self.runner_factory(config).plan()
-            if preflight_id and plan.fingerprint != preflight["plan_fingerprint"]:
+            if preflight_id and plan.fingerprint != request["plan_fingerprint"]:
                 raise ValueError(
                     "preflight is stale because source, TM, rules, glossary, Prompt or "
                     "configuration changed; run preflight again"
                 )
             preview = self._stale_formal_preview(config, plan)
-            confirmation = (
-                previous.get("confirmation") or {}
-                if run_id
-                else preflight.get("stale_formal") or {}
-            )
+            confirmation = request.get("confirmation" if run_id else "stale_formal") or {}
             expected = set(confirmation.get("identities") or ())
             actual = set(preview["identities"])
             # Even an empty expected set must not authorize newly observed rows.
@@ -377,23 +348,13 @@ class TaskService:
                 "removed": removed,
                 "entries": preview["entries"],
             }
-            if run_id:
-                AtomicIO.write_json(
-                    self.config.paths.workspace
-                    / "runs"
-                    / run_id
-                    / "review"
-                    / "stale-formal-retirement.json",
-                    audit,
-                )
-            else:
-                AtomicIO.write_json(
-                    self.config.paths.workspace
-                    / "web"
-                    / "stale-formal-retirements"
-                    / f"{preflight_id}.json",
-                    audit,
-                )
+            workspace = self.config.paths.workspace
+            audit_path = (
+                workspace / "runs" / run_id / "review" / "stale-formal-retirement.json"
+                if run_id else workspace / "web" / "stale-formal-retirements" / f"{preflight_id}.json"
+            )
+            AtomicIO.write_json(audit_path, audit)
+            if not run_id:
                 with self._lock:
                     self._preflights.pop(preflight_id, None)
 
@@ -411,8 +372,14 @@ class TaskService:
                 )
             return response
 
-    def stale_for_run(self, run_id: str) -> dict:
-        """为旧版写成 failed 的 StaleFormalEntryError 即时重建确认清单。"""
+    def _preflight(self, preflight_id: str) -> dict:
+        with self._lock:
+            preflight = self._preflights.get(preflight_id)
+        if preflight is None:
+            raise ValueError("unknown or expired preflight_id; run preflight again")
+        return preflight
+
+    def _stale_request(self, run_id: str) -> Mapping[str, Any]:
         validate_run_id(run_id)
         request_path = (
             self.config.paths.workspace / "runs" / run_id / "task-request.json"
@@ -425,11 +392,15 @@ class TaskService:
         error = previous.get("error") or {}
         if not isinstance(error, Mapping) or error.get("type") != "StaleFormalEntryError":
             raise ValueError("run is not blocked by stale formal entries")
+        return previous
+
+    def stale_for_run(self, run_id: str) -> dict:
+        """为旧版写成 failed 的 StaleFormalEntryError 即时重建确认清单。"""
+        previous = self._stale_request(run_id)
         self._validate_variant(previous)
         version, _mode, source, dotenv_path = self._validated_request(previous)
         config = self._overridden_config(source, version)
-        dotenv_files = [Path(dotenv_path)] if dotenv_path else []
-        with temporary_dotenv(dotenv_files, override=True):
+        with _task_env(dotenv_path):
             plan = self.runner_factory(config).plan()
         return self._stale_formal_preview(config, plan)
 
@@ -441,23 +412,7 @@ class TaskService:
 
     @staticmethod
     def _plan_entries(plan) -> list[TMEntry]:
-        return [
-            TMEntry(
-                stable_identity=unit.stable_identity,
-                project_id=unit.project_id,
-                adapter_id=unit.adapter_id,
-                relative_path=unit.relative_path,
-                logical_key=unit.logical_key,
-                source_text=unit.source_text,
-                source_fingerprint=unit.source_fingerprint,
-                translation=unit.translation or "",
-                origin="machine",
-                review_state="unreviewed",
-                match_scope="coordinate",
-            )
-            for resource in getattr(plan, "resources", ())
-            for unit in resource.units
-        ]
+        return retirement_candidates(getattr(plan, "resources", ()))
 
     def _stale_formal_preview(self, config: ProjectConfig, plan) -> dict:
         candidates = self._plan_entries(plan)
@@ -525,10 +480,7 @@ class TaskService:
         preflight_id = str(payload.get("preflight_id") or "").strip() or None
         expected_plan_fingerprint = None
         if preflight_id is not None:
-            with self._lock:
-                preflight = self._preflights.get(preflight_id)
-            if preflight is None:
-                raise ValueError("unknown or expired preflight_id; run preflight again")
+            preflight = self._preflight(preflight_id)
             expected = (version, str(source), mode.value, dotenv_path, variant)
             actual = (
                 preflight["version"],
@@ -542,75 +494,10 @@ class TaskService:
             expected_plan_fingerprint = preflight["plan_fingerprint"]
         run_id = str(payload.get("run_id") or self._default_run_id()).strip()
         validate_run_id(run_id)
-        run_path = self.config.paths.workspace / "runs" / run_id
-        # 判定与占位必须是**一次**原子声明。
-        #
-        # `run_path.exists()` → `_validate_resume` → 写 task-request.json 之间
-        # 原本没有任何锁，而面板用的是 ThreadingHTTPServer：两个并发 POST 会
-        # 同时读到同一份"已死"快照、同时通过判定、同时排队，同一个 run 工作区
-        # 被跑两遍，后完成的覆盖前一次的终态。实测两次 submit 都被接受。
-        #
-        # 跨进程更没有东西可依赖：`_is_live` 只查本进程的 `_tasks`，两个
-        # dashboard 指向同一 workspace 时，B 读到 A 正在跑的 run 会判为可恢复。
-        # 所以归属声明落在文件系统上（`O_CREAT|O_EXCL`），而不是内存里。
-        with self._lock:
-            resumed_from_task_id = None
-            if run_path.exists():
-                resumed_from_task_id = self._validate_resume(
-                    run_path,
-                    version=version,
-                    mode=mode,
-                    source=source,
-                    dotenv_path=dotenv_path,
-                )
-            self._claim_run(run_path)
-        task_id = uuid.uuid4().hex
-        created_at = datetime.now(timezone.utc).isoformat()
-        task = {
-            "task_id": task_id,
-            "run_id": run_id,
-            "version": version,
-            "source_path": str(source),
-            "source_kind": "file" if source.is_file() else "directory",
-            "dotenv_path": dotenv_path,
-            "preflight_id": preflight_id,
-            "expected_plan_fingerprint": expected_plan_fingerprint,
-            "mode": mode.value,
-            "variant": variant,
-            "status": "queued",
-            "created_at": created_at,
-            "started_at": None,
-            "finished_at": None,
-            "result": None,
-            "error": None,
-            "resumed_from_task_id": resumed_from_task_id,
-        }
-        with self._lock:
-            self._tasks[task_id] = task
-        try:
-            AtomicIO.write_json(run_path / "task-request.json", task)
-        except Exception:
-            with self._lock:
-                self._tasks.pop(task_id, None)
-            self._release_run(run_path)
-            raise
-        try:
-            self._executor.submit(
-                self._run,
-                task_id,
-                source,
-                version,
-                mode,
-                run_id,
-                dotenv_path,
-                expected_plan_fingerprint,
-            )
-        except Exception:
-            with self._lock:
-                self._tasks.pop(task_id, None)
-            self._release_run(run_path)
-            raise
-        return dict(task)
+        return self._queue_run(
+            run_id, version, source, mode, variant, dotenv_path,
+            preflight_id=preflight_id, expected_plan_fingerprint=expected_plan_fingerprint,
+        )
 
     def submit_rebuild(self, payload: Mapping[str, Any]) -> dict:
         with self._maintenance_lock:
@@ -635,65 +522,80 @@ class TaskService:
         parent_path = self.config.paths.workspace / "runs" / parent_run_id
         if not parent_path.is_dir():
             raise FileNotFoundError(f"parent run does not exist: {parent_run_id}")
-        run_path = self.config.paths.workspace / "runs" / run_id
-
         inherited_version, source, dotenv_path = self._parent_request(parent_path)
         version = _validate_version(payload.get("version") or inherited_version)
-        # rebuild 与普通 submit 必须走同一条原子归属路径。只做 exists() 检查会让
-        # 两个 Dashboard 进程同时通过并写同一份 checkpoint/TM。
+        return self._queue_run(
+            run_id, version, source, mode, variant, dotenv_path, parent_run_id=parent_run_id,
+        )
+
+    def _queue_run(
+        self,
+        run_id: str,
+        version: str,
+        source: Path,
+        mode: BuildMode,
+        variant: str,
+        dotenv_path: Optional[str],
+        *,
+        preflight_id: Optional[str] = None,
+        expected_plan_fingerprint: Optional[str] = None,
+        parent_run_id: Optional[str] = None,
+    ) -> dict:
+        """Build and rebuild share one run claim, persisted snapshot and cleanup path."""
+        run_path = self.config.paths.workspace / "runs" / run_id
+        resumed_from_task_id = None
+        # 判定与占位在同一把锁内完成。跨进程仲裁靠 _claim_run 的排他创建。
         with self._lock:
             if run_path.exists():
-                raise FileExistsError(f"child run_id already exists: {run_id}")
+                if parent_run_id is not None:
+                    raise FileExistsError(f"child run_id already exists: {run_id}")
+                resumed_from_task_id = self._validate_resume(
+                    run_path, version=version, mode=mode, source=source, dotenv_path=dotenv_path
+                )
             self._claim_run(run_path)
+
         task_id = uuid.uuid4().hex
-        task = {
-            "task_id": task_id,
-            "kind": "rebuild",
-            "parent_run_id": parent_run_id,
-            "run_id": run_id,
-            "version": version,
-            "source_path": str(source),
-            "source_kind": "file" if source.is_file() else "directory",
-            "dotenv_path": dotenv_path,
-            "preflight_id": None,
-            "expected_plan_fingerprint": None,
-            "mode": mode.value,
-            "variant": variant,
-            "status": "queued",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "started_at": None,
-            "finished_at": None,
-            "result": None,
-            "error": None,
-            "resumed_from_task_id": None,
-        }
+        task = {"task_id": task_id}
+        if parent_run_id is not None:
+            task.update(kind="rebuild", parent_run_id=parent_run_id)
+        task.update(
+            run_id=run_id,
+            version=version,
+            source_path=str(source),
+            source_kind="file" if source.is_file() else "directory",
+            dotenv_path=dotenv_path,
+            preflight_id=preflight_id,
+            expected_plan_fingerprint=expected_plan_fingerprint,
+            mode=mode.value,
+            variant=variant,
+            **self._queued_state(),
+            resumed_from_task_id=resumed_from_task_id,
+        )
         with self._lock:
             self._tasks[task_id] = task
         try:
             AtomicIO.write_json(run_path / "task-request.json", task)
-        except Exception:
-            with self._lock:
-                self._tasks.pop(task_id, None)
-            self._release_run(run_path)
-            raise
-        try:
-            self._executor.submit(
-                self._run,
-                task_id,
-                source,
-                version,
-                mode,
-                run_id,
-                dotenv_path,
-                None,
-                parent_run_id,
-            )
+            args = (task_id, source, version, mode, run_id, dotenv_path, expected_plan_fingerprint)
+            if parent_run_id is not None:
+                args += (parent_run_id,)
+            self._executor.submit(self._run, *args)
         except Exception:
             with self._lock:
                 self._tasks.pop(task_id, None)
             self._release_run(run_path)
             raise
         return dict(task)
+
+    @staticmethod
+    def _queued_state() -> dict:
+        return {
+            "status": "queued",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "started_at": None,
+            "finished_at": None,
+            "result": None,
+            "error": None,
+        }
 
     def submit_publish(self, payload: Mapping[str, Any]) -> dict:
         with self._maintenance_lock:
@@ -736,12 +638,7 @@ class TaskService:
             "manifest": str(manifests[0]),
             "dotenv_path": dotenv_path,
             "variant": variant,
-            "status": "queued",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "started_at": None,
-            "finished_at": None,
-            "result": None,
-            "error": None,
+            **self._queued_state(),
         }
         with self._lock:
             self._tasks[task_id] = task
@@ -762,11 +659,7 @@ class TaskService:
             if not isinstance(previous, Mapping):
                 raise ValueError("parent task request must be a JSON object")
             version = _validate_version(previous.get("version"))
-            source = Path(str(previous.get("source_path") or "")).expanduser().resolve(
-                strict=True
-            )
-            if not source.is_file() and not source.is_dir():
-                raise ValueError("parent source_path must be an existing file or directory")
+            source = _source_path(previous.get("source_path"), label="parent source_path")
             dotenv_path = TaskProfileStore._dotenv_path(previous.get("dotenv_path"))
             return version, source, dotenv_path
 
@@ -963,10 +856,9 @@ class TaskService:
         final_changes: Dict[str, Any]
         try:
             config = self._overridden_config(source, version)
-            dotenv_files = [Path(dotenv_path)] if dotenv_path else []
             # 单次任务显式选择的文件具有任务内优先级；上下文退出后恢复启动
             # Dashboard 时的进程环境，因此不会污染下一次串行任务。
-            with temporary_dotenv(dotenv_files, override=True):
+            with _task_env(dotenv_path):
                 runner = self.runner_factory(config)
                 if parent_run_id is not None:
                     result = runner.rebuild_from_run(
@@ -1054,17 +946,9 @@ class TaskService:
                     "error": {"type": type(exc).__name__, "message": str(exc)},
                 }
         finally:
-            # 先原子落盘最终快照，再对查询端公开终态，避免 API 已显示 completed
-            # 而磁盘仍停在 queued 的短暂竞态。
             run_path = self.config.paths.workspace / "runs" / run_id
             try:
-                with self._lock:
-                    snapshot = dict(self._tasks[task_id])
-                snapshot.update(final_changes)
-                snapshot["finished_at"] = datetime.now(timezone.utc).isoformat()
-                AtomicIO.write_json(run_path / "task-request.json", snapshot)
-                with self._lock:
-                    self._tasks[task_id] = snapshot
+                self._finish_task(task_id, final_changes, run_path / "task-request.json")
             finally:
                 # 即使终态快照因为磁盘/权限问题写不下，也不能让本进程永久持锁。
                 self._release_run(run_path)
@@ -1082,8 +966,7 @@ class TaskService:
             started_at=datetime.now(timezone.utc).isoformat(),
         )
         try:
-            dotenv_files = [Path(dotenv_path)] if dotenv_path else []
-            with temporary_dotenv(dotenv_files, override=True):
+            with _task_env(dotenv_path):
                 results = PublishOrchestrator(
                     security=self.config.security
                 ).publish(ReleaseBundle.load(manifest), self.config.publish)
@@ -1102,14 +985,16 @@ class TaskService:
                 "status": "failed",
                 "error": {"type": type(exc).__name__, "message": str(exc)},
             }
+        result_path = self.config.paths.workspace / "runs" / run_id / "publish-result.json"
+        self._finish_task(task_id, changes, result_path)
+
+    def _finish_task(self, task_id: str, changes: dict, path: Path) -> None:
+        # 先原子落盘最终快照，再向查询端公开终态。
         with self._lock:
             snapshot = dict(self._tasks[task_id])
         snapshot.update(changes)
         snapshot["finished_at"] = datetime.now(timezone.utc).isoformat()
-        AtomicIO.write_json(
-            self.config.paths.workspace / "runs" / run_id / "publish-result.json",
-            snapshot,
-        )
+        AtomicIO.write_json(path, snapshot)
         with self._lock:
             self._tasks[task_id] = snapshot
 
@@ -1204,11 +1089,7 @@ class TaskService:
     ) -> tuple[str, BuildMode, Path, Optional[str]]:
         version = _validate_version(payload.get("version"))
         mode = _validate_mode(payload.get("mode"))
-        source = Path(str(payload.get("source_path") or "")).expanduser().resolve(
-            strict=True
-        )
-        if not source.is_file() and not source.is_dir():
-            raise ValueError("source_path must be an existing file or directory")
+        source = _source_path(payload.get("source_path"))
         dotenv_path = TaskProfileStore._dotenv_path(payload.get("dotenv_path"))
         return version, mode, source, dotenv_path
 

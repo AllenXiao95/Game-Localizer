@@ -215,15 +215,18 @@ class ReviewService:
         except ReviewUnavailable as exc:
             return {"available": False, "reason": str(exc)}
         ledger = self.ledger(run_id)
-        groups = index.same_source_groups
         glossary_clusters = self._current_glossary_clusters(index)
+        # A concurrent acknowledgement must invalidate this snapshot, even if
+        # the append lands between reading the group filters and returning.
+        revision = self._log().revision()
+        groups, extra_counts = self._visible_groups(index.same_source_groups)
         with_majority = sum(1 for g in groups if g.get("majority"))
         with_plurality = sum(1 for g in groups if self._plurality_of(g))
         collapsible = sum(1 for g in groups if g.get("normalized_collapse"))
         return {
             "available": True,
             "run_id": run_id,
-            "log_revision": self._log().revision(),
+            "log_revision": revision,
             "mappings_empty": index.mappings_empty,
             "cursor": ledger.cursor,
             "counters": {
@@ -239,6 +242,7 @@ class ReviewService:
                 "groups_with_plurality": with_plurality,
                 "groups_normalized_collapse": collapsible,
                 "groups_needing_case_by_case": len(groups) - with_plurality,
+                **extra_counts,
             },
             # same_source_inconsistency 是 warning，既不进基线也从不阻断 release。
             # 不写清楚，操作者会先啃最大的那堆，干完发现照样发不出去。
@@ -295,11 +299,11 @@ class ReviewService:
         }
 
     def _term_for_cluster(
-        self, cluster: Mapping[str, Any]
+        self, cluster: Mapping[str, Any], *, candidates: Optional[Sequence[GlossaryTerm]] = None
     ) -> Optional[GlossaryTerm]:
         matches = [
             term
-            for term in self.terms()
+            for term in (self.terms() if candidates is None else candidates)
             if term.source == cluster.get("source_term")
             and term.target == cluster.get("required_target")
             and term.scope == cluster.get("scope")
@@ -316,10 +320,18 @@ class ReviewService:
         QA sidecar 属于旧 run，不能重写；但操作者刚加完 exclude_scope 后，列表必须立即
         反映当前规则，否则看起来像“按钮没生效”。这里仅做非权威投影，正式结论仍靠重建。
         """
+        if not index.glossary_clusters:
+            return []
+        # 按原文分桶，不折叠不同语境的候选，也不缓存已被审查员改过的术语表。
+        by_source: Dict[str, List[GlossaryTerm]] = {}
+        for term in self.terms():
+            by_source.setdefault(term.source, []).append(term)
         rows: List[Dict[str, Any]] = []
         for raw in index.glossary_clusters:
             cluster = dict(raw)
-            term = self._term_for_cluster(cluster)
+            source = cluster.get("source_term")
+            candidates = by_source.get(source, ()) if isinstance(source, str) else ()
+            term = self._term_for_cluster(cluster, candidates=candidates)
             if term is not None:
                 cluster.update(
                     {
@@ -358,6 +370,19 @@ class ReviewService:
         has_majority: Optional[bool] = None,
         query: str = "",
     ) -> Dict[str, Any]:
+        rows = self._group_rows(run_id, has_majority, query)
+        return {
+            "available": True,
+            "total": len(rows),
+            "offset": offset,
+            "groups": rows[offset : offset + max(1, min(limit, 500))],
+        }
+
+    def _visible_groups(self, groups):
+        """Return the groups in scope for session counts, listing and bulk edits."""
+        return groups, {}
+
+    def _group_rows(self, run_id: str, has_majority=None, query="") -> List[Dict[str, Any]]:
         index = self.index(run_id)
         ledger = self.ledger(run_id)
         rows = list(index.same_source_groups)
@@ -385,16 +410,15 @@ class ReviewService:
             state = ledger.state_of(group["group_id"])
             # 全部成员都落了同一条人工译文才算这一组解决了。只解决一半的
             # 「统一」是最坏的结果：剩下的下一次运行会被重译出第 N 种译法。
-            resolved = len(unified) == 1 and len(
-                [k for k in members if k in committed]
-            ) == len(members)
+            committed_count = sum(key in committed for key in members)
+            resolved = len(unified) == 1 and committed_count == len(members)
             decorated.append(
                 {
                     **group,
                     "state": "committed" if resolved else state,
                     "resolved": resolved,
                     "committed_translation": next(iter(unified)) if unified else None,
-                    "committed_members": len([k for k in members if k in committed]),
+                    "committed_members": committed_count,
                     "variants": self._variants_of(group),
                     # 审查页“一键同步”使用无比例门槛的唯一最高频译法；它不同于
                     # ReviewIndex 中为历史自动收敛保留的 >=80% majority。
@@ -410,13 +434,7 @@ class ReviewService:
                 g["source"],
             )
         )
-        window = decorated[offset : offset + max(1, min(limit, 500))]
-        return {
-            "available": True,
-            "total": len(decorated),
-            "offset": offset,
-            "groups": window,
-        }
+        return decorated
 
     @staticmethod
     def _variants_of(group: Mapping[str, Any]) -> List[Dict[str, Any]]:

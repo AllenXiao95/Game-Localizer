@@ -101,13 +101,9 @@ class _Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         except ValueError as exc:
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.BAD_REQUEST,
-            )
+            self._error(exc, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # 面板不应该因为单个视图异常而整体挂掉
-            self._json({"error": type(exc).__name__, "message": str(exc)},
-                       status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            self._error(exc, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -135,30 +131,19 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ValueError("request body must be a JSON object")
             self._activate_variant(payload.get("variant"))
             if route == "/api/task-profiles":
-                result = self.tasks.save_profile(payload)
-                self._json(result, status=HTTPStatus.CREATED)
+                self._json(self.tasks.save_profile(payload), status=HTTPStatus.CREATED)
             elif route == "/api/tasks/preflight":
-                result = self.tasks.preflight(payload)
-                self._json(result)
+                self._json(self.tasks.preflight(payload))
             elif route == "/api/tasks/confirm-stale":
                 result = self.tasks.confirm_stale(payload)
-                self._json(
-                    result,
-                    status=(
-                        HTTPStatus.ACCEPTED
-                        if result.get("task") is not None
-                        else HTTPStatus.OK
-                    ),
-                )
+                status = HTTPStatus.ACCEPTED if result.get("task") is not None else HTTPStatus.OK
+                self._json(result, status=status)
             elif route == "/api/tasks/run":
-                result = self.tasks.submit(payload)
-                self._json(result, status=HTTPStatus.ACCEPTED)
+                self._json(self.tasks.submit(payload), status=HTTPStatus.ACCEPTED)
             elif route == "/api/tasks/rebuild":
-                result = self.tasks.submit_rebuild(payload)
-                self._json(result, status=HTTPStatus.ACCEPTED)
+                self._json(self.tasks.submit_rebuild(payload), status=HTTPStatus.ACCEPTED)
             elif route == "/api/tasks/publish":
-                result = self.tasks.submit_publish(payload)
-                self._json(result, status=HTTPStatus.ACCEPTED)
+                self._json(self.tasks.submit_publish(payload), status=HTTPStatus.ACCEPTED)
             else:
                 self._review_post(route, payload)
         except _PayloadTooLarge as exc:
@@ -176,25 +161,16 @@ class _Handler(BaseHTTPRequestHandler):
             )
         except (ReviewConflict, LogRevisionMismatch) as exc:
             # 冲突不是失败：有运行在跑，或者别人先提交了。重新读一遍再来。
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.CONFLICT,
-            )
+            self._error(exc, HTTPStatus.CONFLICT)
         except ReviewUnavailable as exc:
             self._json(
                 {"error": "review_unavailable", "message": str(exc)},
                 status=HTTPStatus.NOT_FOUND,
             )
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.BAD_REQUEST,
-            )
+            self._error(exc, HTTPStatus.BAD_REQUEST)
         except Exception as exc:
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
+            self._error(exc, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _drain_bounded(self, limit: int) -> None:
         """读走并丢弃至多 `limit + _DRAIN_MARGIN` 字节。"""
@@ -476,6 +452,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ----------------------------------------------------------------- render
 
+    def _error(self, exc: Exception, status: HTTPStatus) -> None:
+        self._json({"error": type(exc).__name__, "message": str(exc)}, status=status)
+
     def _json(self, payload, status: HTTPStatus = HTTPStatus.OK) -> None:
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self._send(body, "application/json; charset=utf-8", status)
@@ -530,6 +509,12 @@ class DashboardBindError(RuntimeError):
 
 
 class DashboardServer:
+    handler_class = _Handler
+    review_service_class = ReviewService
+
+    def _review_options(self) -> dict:
+        return {}
+
     def __init__(self, collector: DashboardCollector, host: str = "127.0.0.1",
                  port: int = 8765, enable_tasks: Optional[bool] = None) -> None:
         self.collector = collector
@@ -568,11 +553,12 @@ class DashboardServer:
 
         # 审查与文件读取仍按 variant 隔离；忙碌判据则覆盖所有变体。
         self.reviews = {
-            name: ReviewService(
+            name: self.review_service_class(
                 item.config,
                 output_root=item.output,
                 workspace_root=item.workspace,
                 is_busy=self._tasks_busy,
+                **self._review_options(),
             )
             for name, item in self.collectors.items()
         } if enable_tasks else {}
@@ -581,7 +567,7 @@ class DashboardServer:
             self._httpd = ThreadingHTTPServer(
                 (host, port),
                 partial(
-                    _Handler,
+                    self.handler_class,
                     collectors=self.collectors,
                     task_services=self.task_services,
                     reviews=self.reviews,
@@ -589,10 +575,7 @@ class DashboardServer:
                 ),
             )
         except OSError as exc:
-            for service in self.task_services.values():
-                service.shutdown()
-            if self._task_executor is not None:
-                self._task_executor.shutdown(wait=False, cancel_futures=False)
+            self._stop_tasks()
             # Windows 上 10013/10048 很常见：Hyper-V、WSL 或 WinNAT 会成段保留动态端口，
             # 报出来的却是「权限不足」，很容易被误判成要管理员权限。
             raise DashboardBindError(
@@ -657,14 +640,17 @@ class DashboardServer:
     def serve_forever(self) -> None:
         self._httpd.serve_forever()
 
-    def stop(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            self._httpd.shutdown()
-        self._httpd.server_close()
+    def _stop_tasks(self) -> None:
         for service in self.task_services.values():
             service.shutdown()
         if self._task_executor is not None:
             self._task_executor.shutdown(wait=False, cancel_futures=False)
+
+    def stop(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self._httpd.shutdown()
+        self._httpd.server_close()
+        self._stop_tasks()
         if self._thread is not None:
             self._thread.join(timeout=5)
 
@@ -714,9 +700,11 @@ def build_collector(
 
 def serve(config_path: Path, *, host: str = "127.0.0.1", port: int = 8765,
           repo_root: Optional[Path] = None, variant: Optional[str] = None) -> None:
-    server = DashboardServer(
-        build_collector(config_path, repo_root, variant=variant), host, port
-    )
+    collector = build_collector(config_path, repo_root, variant=variant)
+    _run_server(DashboardServer(collector, host, port))
+
+
+def _run_server(server: DashboardServer) -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:

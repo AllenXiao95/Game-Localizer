@@ -148,119 +148,57 @@ class CoordinatedReviewService(ReviewService):
 
     def session(self, run_id: str):
         """Keep counters aligned with unresolved Review work, not raw QA evidence."""
-        payload = super().session(run_id)
-        if not payload.get("available"):
-            return payload
-        raw_groups = list(self.index(run_id).same_source_groups)
+        return super().session(run_id)
+
+    def _visible_groups(self, groups):
         acknowledged = self._intentional_variant_signatures()
-        groups = [
-            group
-            for group in raw_groups
-            if self._group_signature(group) not in acknowledged
-        ]
-        with_majority = sum(1 for group in groups if group.get("majority"))
-        with_plurality = sum(1 for group in groups if self._plurality_of(group))
-        collapsible = sum(1 for group in groups if group.get("normalized_collapse"))
-        counters = payload["counters"]
-        counters.update(
-            {
-                # Raw evidence remains in ReviewIndex/QA; this is the unresolved UI count.
-                "same_source_diagnostic_groups": len(raw_groups),
-                "same_source_groups": len(groups),
-                "intentional_variant_groups": len(raw_groups) - len(groups),
-                "groups_with_majority": with_majority,
-                "groups_with_plurality": with_plurality,
-                "groups_normalized_collapse": collapsible,
-                "groups_needing_case_by_case": len(groups) - with_plurality,
-            }
-        )
-        return payload
+        visible = [g for g in groups if self._group_signature(g) not in acknowledged]
+        return visible, {
+            "same_source_diagnostic_groups": len(groups),
+            "intentional_variant_groups": len(groups) - len(visible),
+        }
 
     def groups(self, run_id: str, **kwargs):
-        """Hide only exact acknowledged groups, then overlay current TM evidence.
-
-        Filtering happens before this method's outward pagination. The base service is
-        still the single implementation of group decoration/sorting; we only consume
-        its pages, remove exact acknowledged signatures, and page the remainder.
-        """
+        """Filter one sorted snapshot before paging, then overlay TM on the page."""
         limit = max(1, min(int(kwargs.get("limit", 100)), 500))
         offset = max(0, int(kwargs.get("offset", 0)))
-        has_majority = kwargs.get("has_majority")
-        query = str(kwargs.get("query", ""))
-        acknowledged = self._intentional_variant_signatures()
-
-        rows = []
-        hidden = 0
-        base_offset = 0
-        while True:
-            page = super().groups(
-                run_id,
-                limit=500,
-                offset=base_offset,
-                has_majority=has_majority,
-                query=query,
-            )
-            batch = list(page.get("groups") or ())
-            for group in batch:
-                if self._group_signature(group) in acknowledged:
-                    hidden += 1
-                else:
-                    rows.append(group)
-            base_offset += len(batch)
-            if not batch or base_offset >= int(page.get("total", 0)):
-                break
-
-        window = rows[offset : offset + limit]
+        rows = self._group_rows(run_id, kwargs.get("has_majority"), str(kwargs.get("query", "")))
+        visible, counts = self._visible_groups(rows)
+        window = visible[offset : offset + limit]
         identities = [
-            member["stable_identity"]
+            m["stable_identity"]
             for group in window
-            for member in group.get("members") or ()
-            if member.get("stable_identity")
+            for m in group["members"]
+            if m.get("stable_identity")
         ]
-        if not identities:
-            return {
-                "available": True,
-                "total": len(rows),
-                "offset": offset,
-                "intentional_variant_hidden": hidden,
-                "groups": window,
-            }
-
-        with SQLiteTranslationMemory(self.config.tm.database, read_only=True) as tm:
-            current = tm.rows_for(identities)
-
-        decorated = []
-        for group in window:
-            members = []
-            for raw in group.get("members") or ():
-                member = dict(raw)
-                row = current.get(member.get("stable_identity"))
-                member.update(
-                    {
-                        "current_translation": (
-                            str(row.get("translation") or "")
-                            if row is not None
-                            else str(member.get("translation") or "")
-                        ),
-                        "current_from_tm": row is not None,
-                        "current_origin": str(row.get("origin") or "") if row else "",
-                        "current_review_state": (
-                            str(row.get("review_state") or "") if row else ""
-                        ),
-                        "current_is_formal": bool(row.get("is_formal")) if row else False,
-                        "current_human_authored": (
-                            bool(row.get("human_authored")) if row else False
-                        ),
-                    }
-                )
-                members.append(member)
-            decorated.append({**group, "members": members})
+        if identities:
+            with SQLiteTranslationMemory(self.config.tm.database, read_only=True) as tm:
+                current = tm.rows_for(identities)
+            # _group_rows copies each group. Replace its members without mutating the index.
+            for group in window:
+                group["members"] = [
+                    self._current_member(member, current.get(member.get("stable_identity")))
+                    for member in group["members"]
+                ]
         return {
             "available": True,
-            "total": len(rows),
+            "total": len(visible),
             "offset": offset,
-            "intentional_variant_hidden": hidden,
-            "groups": decorated,
+            "intentional_variant_hidden": counts["intentional_variant_groups"],
+            "groups": window,
+        }
+
+    @staticmethod
+    def _current_member(member, row):
+        source = member if row is None else row
+        return {
+            **member,
+            "current_translation": str(source.get("translation") or ""),
+            "current_from_tm": row is not None,
+            "current_origin": str(row.get("origin") or "") if row else "",
+            "current_review_state": str(row.get("review_state") or "") if row else "",
+            "current_is_formal": bool(row and row.get("is_formal")),
+            "current_human_authored": bool(row and row.get("human_authored")),
         }
 
     def commit(self, run_id: str, edits: Mapping[str, str], **kwargs):

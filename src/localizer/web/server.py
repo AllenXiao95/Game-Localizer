@@ -7,11 +7,6 @@ layers can extend `render_index_html()` without bypassing required Review assets
 """
 from __future__ import annotations
 
-import ipaddress
-import threading
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
@@ -82,32 +77,24 @@ class _Handler(_impl._Handler):
                 {"available": False, "reason": "审查视图只在回环地址上启用"},
             )
             return
+        filters = {
+            "status": self._single(params, "status") or "all",
+            "run_id": self._single(params, "run_id") or "",
+            "query": self._single(params, "q") or "",
+            "limit": self._int(params, "limit", 100),
+            "offset": self._int(params, "offset", 0),
+        }
+        action = self._single(params, "action")
         if route == "/api/review/history":
-            self._json(
-                project_change_history(
-                    service,
-                    action=self._single(params, "action") or "all",
-                    status=self._single(params, "status") or "all",
-                    run_id=self._single(params, "run_id") or "",
-                    query=self._single(params, "q") or "",
-                    limit=self._int(params, "limit", 100),
-                    offset=self._int(params, "offset", 0),
-                )
-            )
-            return
-        self._json(
-            project_history_coordinates(
+            self._json(project_change_history(service, action=action or "all", **filters))
+        else:
+            self._json(project_history_coordinates(
                 service,
-                run_id=self._single(params, "run_id") or "",
-                action=self._single(params, "action") or "",
+                action=action or "",
                 audit_id=self._single(params, "audit_id") or "",
-                query=self._single(params, "q") or "",
-                status=self._single(params, "status") or "all",
                 recovery=self._single(params, "recovery") or "all",
-                limit=self._int(params, "limit", 100),
-                offset=self._int(params, "offset", 0),
-            )
-        )
+                **filters,
+            ))
 
     def _review_post(self, route: str, payload: dict) -> None:
         if route != "/api/review/revert":
@@ -134,81 +121,9 @@ class DashboardServer(_impl.DashboardServer):
     handler_class = _Handler
     review_service_class = CoordinatedReviewService
 
-    def __init__(
-        self,
-        collector: DashboardCollector,
-        host: str = "127.0.0.1",
-        port: int = 8765,
-        enable_tasks: Optional[bool] = None,
-    ) -> None:
-        self.collector = collector
-        if enable_tasks is None:
-            try:
-                loopback = ipaddress.ip_address(host).is_loopback
-            except ValueError:
-                loopback = host.lower() == "localhost"
-            enable_tasks = loopback
-        self.collectors = self._variant_collectors(collector)
-        self.default_variant = collector.config.active_variant
-        if not self.collectors.get(self.default_variant):
-            self.default_variant = ""
-
-        self._task_executor = (
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="localizer-task")
-            if enable_tasks
-            else None
-        )
-        base_workspace = self._base_workspace(collector)
-        shared_profiles = TaskProfileStore(base_workspace) if enable_tasks else None
-        # One lock covers task queue admission / TM maintenance / Review mutation.
-        self._tm_maintenance_lock = threading.RLock()
-        self.task_services = {
-            name: TaskService(
-                item.config,
-                executor=self._task_executor,
-                profiles=shared_profiles,
-                is_busy=self._tasks_busy,
-                maintenance_lock=self._tm_maintenance_lock,
-            )
-            for name, item in self.collectors.items()
-        } if enable_tasks else {}
-        self.tasks = self.task_services.get(self.default_variant)
-
-        self.reviews = {
-            name: self.review_service_class(
-                item.config,
-                output_root=item.output,
-                workspace_root=item.workspace,
-                is_busy=self._tasks_busy,
-                mutation_lock=self._tm_maintenance_lock,
-            )
-            for name, item in self.collectors.items()
-        } if enable_tasks else {}
-        self.review = self.reviews.get(self.default_variant)
-        try:
-            self._httpd = ThreadingHTTPServer(
-                (host, port),
-                partial(
-                    self.handler_class,
-                    collectors=self.collectors,
-                    task_services=self.task_services,
-                    reviews=self.reviews,
-                    default_variant=self.default_variant,
-                ),
-            )
-        except OSError as exc:
-            for service in self.task_services.values():
-                service.shutdown()
-            if self._task_executor is not None:
-                self._task_executor.shutdown(wait=False, cancel_futures=False)
-            raise DashboardBindError(
-                f"无法在 {host}:{port} 启动面板：{exc}。\n"
-                f"该端口可能被占用或被系统保留。换一个端口：--port 8080，"
-                f"或用 --port 0 让系统分配。\n"
-                f"Windows 可用 `netsh interface ipv4 show excludedportrange protocol=tcp` "
-                f"查看被保留的区间。"
-            ) from exc
-        self._thread: Optional[threading.Thread] = None
+    def _review_options(self) -> dict:
+        # Task admission, TM maintenance and Review mutation share the same RLock.
+        return {"mutation_lock": self._tm_maintenance_lock}
 
 
 def serve(
@@ -219,12 +134,5 @@ def serve(
     repo_root: Optional[Path] = None,
     variant: Optional[str] = None,
 ) -> None:
-    server = DashboardServer(
-        build_collector(config_path, repo_root, variant=variant), host, port
-    )
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.stop()
+    collector = build_collector(config_path, repo_root, variant=variant)
+    _impl._run_server(DashboardServer(collector, host, port))

@@ -35,14 +35,7 @@ def _augment_runtime(script: str) -> str:
     for pair in phrases:
         if not isinstance(pair, list) or len(pair) != 2:
             raise ValueError("dashboard i18n catalog phrases must be [source, target] pairs")
-        source, target = pair
-        rendered.append(
-            "    ["
-            + json.dumps(str(source), ensure_ascii=False)
-            + ", "
-            + json.dumps(str(target), ensure_ascii=False)
-            + "],"
-        )
+        rendered.append("    " + json.dumps([str(x) for x in pair], ensure_ascii=False) + ",")
     needle = "  const PHRASES = [\n"
     if needle not in script:
         raise ValueError("dashboard i18n runtime has no PHRASES catalog insertion point")
@@ -110,12 +103,5 @@ def serve(
     repo_root: Optional[Path] = None,
     variant: Optional[str] = None,
 ) -> None:
-    server = DashboardServer(
-        _core.build_collector(config_path, repo_root, variant=variant), host, port
-    )
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.stop()
+    collector = _core.build_collector(config_path, repo_root, variant=variant)
+    _core._run_server(DashboardServer(collector, host, port))
