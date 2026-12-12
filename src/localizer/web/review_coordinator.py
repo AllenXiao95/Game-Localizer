@@ -6,10 +6,13 @@ acknowledgements, while reads project current TM values onto visible members.
 from __future__ import annotations
 
 import threading
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
+from localizer.adapters.storage._review_journal import _ReviewJournal
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMGuardError
 from localizer.application.review_index import ReviewIndex
 from localizer.application.review_log import (
@@ -19,7 +22,11 @@ from localizer.application.review_log import (
     _TM_MUTATION_ACTIONS,
 )
 
-from .review import MAX_DECISION_ITEMS, ReviewConflict, ReviewService, _matches_intended_human_write
+from localizer.infrastructure.workspace import validate_run_id
+from .review import (
+    MAX_DECISION_ITEMS, ReviewConflict, ReviewService, _MARK_ACTIONS,
+    _matches_intended_human_write, _project_ledger, _reconcile,
+)
 
 
 class SnapshottingReviewDecisionLog(ReviewDecisionLog):
@@ -65,6 +72,52 @@ class CoordinatedReviewService(ReviewService):
     def __init__(self, *args, mutation_lock=None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._mutation_lock = mutation_lock or threading.RLock()
+        self._pending = _ReviewJournal(self.config.tm.database, self.workspace, self._log().path)
+        with self._mutation_lock, self._write_scope(startup=True):
+            pass
+
+    @contextmanager
+    def _write_scope(self, *, startup=False):
+        # A live writer can finish between the startup probe and acquisition.
+        # Re-read under the lock and keep it through ledger save and cleanup.
+        with ExitStack() as stack:
+            try:
+                if not startup or self._pending.needs_recovery():
+                    stack.enter_context(self._pending.exclusive())
+                    pending = self._pending.read()
+                    if pending is not None:
+                        self._recover(pending)
+            except Exception as exc:
+                raise ReviewConflict(f"Review 无法获取写入锁或恢复上次操作，请人工核对：{exc}") from exc
+            yield
+
+    def _recover(self, pending):
+        items = pending["events"]
+        run = validate_run_id(items[0]["run_id"])
+        mode = pending["mode"]
+        # Recompute paths locally. Never synthesize a replacement ID or timestamp
+        # for damaged evidence: it could make a published decision look missing.
+        if not self._ledger_path(run).resolve().is_relative_to((self.workspace / "runs").resolve()):
+            raise ValueError("invalid pending ledger path")
+        ids = set()
+        for item in items:
+            key = item["decision_id"]
+            if not key or key in ids or not item["decided_at"] or item["run_id"] != run:
+                raise ValueError("invalid pending review identity")
+            datetime.fromisoformat(item["decided_at"])
+            ids.add(key)
+            if mode == "mark":
+                if item["action"] not in _MARK_ACTIONS or item["before"] or item["after"]:
+                    raise ValueError("invalid mark images")
+            elif not item["targets"] or set(item["targets"]) != item["before"].keys() or (
+                item["before"].keys() != item["after"].keys()
+            ):
+                raise ValueError("invalid TM images")
+        events = [ReviewDecisionEvent.from_payload(item) for item in items]
+        saved = _reconcile(self.config.tm.database, self._log(), events, pending["history"])
+        if saved:
+            _project_ledger(self, run, saved, mode)
+        self._pending.clear(mode)
 
     @property
     def mutation_lock(self):
@@ -159,7 +212,7 @@ class CoordinatedReviewService(ReviewService):
 
     def commit(self, run_id: str, edits: Mapping[str, str], **kwargs):
         """Keep preflight, TM updates, journal append and conflict recovery serialized."""
-        with self._mutation_lock:
+        with self._mutation_lock, self._write_scope():
             if kwargs.get("action") == "unify":
                 # Keep the original conflict precedence; the store rechecks after locking.
                 with SQLiteTranslationMemory(self.config.tm.database) as tm:
@@ -198,12 +251,12 @@ class CoordinatedReviewService(ReviewService):
             return super().unify_majorities(run_id, **kwargs)
 
     def exclude_glossary_scope(self, run_id: str, cluster_id: str, path_glob: str, **kwargs):
-        with self._mutation_lock:
+        with self._mutation_lock, self._write_scope():
             return super().exclude_glossary_scope(run_id, cluster_id, path_glob, **kwargs)
 
     def mark(self, run_id: str, items: Sequence[Mapping[str, object]], **kwargs):
         """Reuse the existing decisions endpoint for whole-group acknowledgements."""
-        with self._mutation_lock:
+        with self._mutation_lock, self._write_scope():
             actions = {str(item.get("action", "")) for item in items}
             if "intentional_variant" not in actions:
                 return super().mark(run_id, items, **kwargs)

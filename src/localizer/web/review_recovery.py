@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMGuardError
@@ -14,7 +14,7 @@ from localizer.application.review_log import (
     _TM_MUTATION_ACTIONS,
 )
 
-from .review import ReviewConflict, ReviewService, ReviewUnavailable, _append_changes, _matches_intended_human_write
+from .review import ReviewConflict, ReviewService, ReviewUnavailable, _matches_intended_human_write
 
 _RECOVERY_ACTION_FILTERS = _RECOVERABLE_ACTIONS | {"all"}
 _PROJECT_HISTORY_STATUSES = {"all", "current", "superseded", "reverted", "mixed", "recorded"}
@@ -386,6 +386,7 @@ def _snapshots(rows):
     return [{"stable_identity": identity, "row": row} for identity, row in rows.items()]
 
 
+@contextmanager
 def _restore_selection(service, run_id, history, selected):
     units = _run_units(service, run_id)
     proofs = {}
@@ -404,10 +405,10 @@ def _restore_selection(service, run_id, history, selected):
             raise ReviewConflict("选择中存在证据不足或已过期的撤销决策，整批未修改：" + "; ".join(conflicts[:5]) + more)
         try:
             # A different process can write even while the dashboard lock is held.
-            after = tm._restore_if_unchanged(_snapshots(desired), before, require_human=True)
+            with tm._restore_batch(_snapshots(desired), before, require_human=True) as after:
+                yield tm, proofs, before, after
         except TMGuardError as exc:
             raise ReviewConflict(str(exc)) from exc
-    return proofs, before, after
 
 
 def safe_revert(
@@ -420,7 +421,7 @@ def safe_revert(
 ) -> Dict[str, Any]:
     """Restore an entire verified selection, then record it before updating the ledger."""
     lock = getattr(service, "mutation_lock", None)
-    with lock if lock is not None else nullcontext():
+    with (lock if lock is not None else nullcontext()), service._write_scope():
         service._assert_writable()
         wanted = list(dict.fromkeys(str(item) for item in decision_ids if str(item)))
         if not wanted:
@@ -436,31 +437,25 @@ def safe_revert(
         events = log.read_all()
         selected = _selected_decisions(events, wanted, run_id)
         targets = list(selected)
-        proofs, before, after = _restore_selection(service, run_id, _History(events), selected)
-        unique_proofs = set(proofs.values())
-        mode = "selective_coordinate"
-        if "before_image" in unique_proofs:
-            mode += "_historical_before_image"
-        revert_event = ReviewDecisionEvent(
-            action="revert",
-            run_id=run_id,
-            targets=tuple(targets),
-            reason=reason,
-            before=before,
-            after=after,
-            details={"reverted_decision_ids": wanted, "recovery_mode": mode, "recovery_proofs": proofs},
-            actor=service._actor(),
-        )
-        revision, _, append_error = _append_changes(
-            service.config.tm.database, log, [revert_event], revision,
-        )
-        ledger = service.ledger(run_id)
-        for identity in targets:
-            ledger.mark(identity, "reverted", decision_id=revert_event.decision_id)
-        service._ledger_path(run_id).parent.mkdir(parents=True, exist_ok=True)
-        ledger.save()
-        if append_error is not None:
-            raise append_error
+        with _restore_selection(service, run_id, _History(events), selected) as batch:
+            tm, proofs, before, after = batch
+            unique_proofs = set(proofs.values())
+            mode = "selective_coordinate"
+            if "before_image" in unique_proofs:
+                mode += "_historical_before_image"
+            revert_event = ReviewDecisionEvent(
+                action="revert",
+                run_id=run_id,
+                targets=tuple(targets),
+                reason=reason,
+                before=before,
+                after=after,
+                details={"reverted_decision_ids": wanted, "recovery_mode": mode, "recovery_proofs": proofs},
+                actor=service._actor(),
+            )
+            if service._pending:
+                service._pending.stage([revert_event], "revert", tm)
+        revision, _ = service._record(run_id, [revert_event], revision, mode="revert", log=log)
         return {
             "complete": True,
             "restored": len(after),

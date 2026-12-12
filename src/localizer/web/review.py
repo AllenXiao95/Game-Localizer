@@ -18,6 +18,7 @@ import os
 import socket
 import uuid
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
 from functools import partial
@@ -93,33 +94,32 @@ class ReviewConflict(RuntimeError):
     """有运行在跑、或者索引/日志已经变了 —— 现在不能写。"""
 
 
-def _append_changes(database, log, events, revision):
-    """Reconcile TM only for decisions not visible after a failed write or fsync."""
-    try:
-        return log.append(events, expected_revision=revision), events, None
-    except Exception as error:
-        if not events or not all(event.after for event in events):
-            raise  # A mark or a legacy caller with no TM images.
-        try:
-            visible = log._visible_ids(events)
-            saved = [event for event in events if event.decision_id in visible]
-            missing = [event for event in events if event.decision_id not in visible]
-            if missing:
-                snapshots = [
-                    {"stable_identity": key, "row": event.before[key]}
-                    for event in missing for key in event.targets
-                ]
-                expected = {key: event.after[key] for event in missing for key in event.targets}
-                with SQLiteTranslationMemory(database) as tm:
-                    tm._restore_if_unchanged(snapshots, expected)
-        except Exception as exc:
-            raise ReviewConflict(
-                "Review 日志写入失败且无法安全还原 TM，请人工核对：" + str(exc)
-            ) from exc
-        if not saved:
-            raise
-        # The caller advances only the recorded ledger entries, then rethrows.
-        return None, saved, error
+def _reconcile(database, log, events, history):
+    """Preserve published decisions. Undo only the invisible TM writes, as one batch."""
+    visible = log._visible_ids(events)
+    missing = [event for event in events if event.after and event.decision_id not in visible]
+    if missing:
+        snapshots = [
+            {"stable_identity": key, "row": event.before[key]}
+            for event in missing for key in event.targets
+        ]
+        expected = {key: event.after[key] for event in missing for key in event.targets}
+        with SQLiteTranslationMemory(database) as tm:
+            tm._restore_if_unchanged(snapshots, expected, history=history)
+    return [event for event in events if event.decision_id in visible]
+
+
+def _project_ledger(service, run_id, events, mode):
+    """Apply the same projection after an append, a partial failure or a restart."""
+    ledger = service.ledger(run_id)
+    for event in events:
+        state = "committed" if mode == "commit" else _ACTION_STATE[event.action]
+        for target in event.targets:
+            ledger.mark(target, state, decision_id=event.decision_id, translation=event.translation)
+    if events and mode == "mark":
+        ledger.cursor = events[-1].targets[0]
+    ledger.save()
+    return ledger
 
 
 class ReviewUnavailable(RuntimeError):
@@ -657,23 +657,37 @@ class ReviewService:
             )
         return revision
 
-    def _record(self, run_id, events, expected_revision, *, committed=False):
-        """Append first. A refused write must not advance ledger state or cursor."""
-        revision, events, error = _append_changes(
-            self.config.tm.database, self._log(), events, expected_revision,
-        )
-        ledger = self.ledger(run_id)
-        for event in events:
-            state = "committed" if committed else _ACTION_STATE[event.action]
-            for target in event.targets:
-                ledger.mark(
-                    target, state, decision_id=event.decision_id, translation=event.translation
-                )
-        if events and not committed:
-            ledger.cursor = events[-1].targets[0]
-        ledger.save()
-        if error is not None:
-            raise error
+    _pending = None
+
+    def _write_scope(self):
+        return nullcontext()
+
+    def _record(self, run_id, events, expected_revision, *, mode="mark", history=None, log=None):
+        log = log or self._log()
+        pending = self._pending if events else None
+        if pending and mode == "mark":
+            pending.stage(events, mode)
+        try:
+            revision = log.append(events, expected_revision=expected_revision)
+        except Exception:
+            if not events or (not pending and not all(event.after for event in events)):
+                raise
+            try:
+                saved = _reconcile(self.config.tm.database, log, events, history or {})
+            except Exception as exc:
+                # A live caller can handle an explicit external-edit conflict.
+                # Keep unresolved I/O failures for a later recovery attempt.
+                if pending and isinstance(exc, TMGuardError):
+                    pending.clear(mode)
+                raise ReviewConflict("Review 日志写入失败且无法安全还原 TM，请人工核对：" + str(exc)) from exc
+            if saved:
+                _project_ledger(self, run_id, saved, mode)
+            if pending:
+                pending.clear(mode)
+            raise
+        ledger = _project_ledger(self, run_id, events, mode)
+        if pending:
+            pending.clear(mode)
         return revision, ledger
 
     def commit(
@@ -705,24 +719,30 @@ class ReviewService:
         index = checker.index if type(checker) is ReviewRechecker else self.index(run_id)
         self._check_debt(checker.check(edits), accepted_debt)
         guard = partial(self._guard_unify, edits) if action == "unify" and self._guard_unify else None
-        outcome, before, after = self._write_edits(index, edits, allow_remote_override, guard)
-
+        history = {} if self._pending else None
+        entries = self._review_entries(index, edits)
         audit_id = uuid.uuid4().hex
-        events = [
-            ReviewDecisionEvent(
-                action="accept_debt" if accepted_debt else action,
-                run_id=run_id,
-                targets=(identity,),
-                translation=edits[identity],
-                reason=reason,
-                before={identity: before.get(identity)},
-                after={identity: after[identity]} if self._capture_after else {},
-                details={"audit_id": audit_id, "accepted_debt": dict(accepted_debt or {})},
-                actor=self._actor(),
-            )
-            for identity in outcome.written
-        ]
-        revision, _ = self._record(run_id, events, expected_log_revision, committed=True)
+        actor = self._actor()
+        details = {"audit_id": audit_id, "accepted_debt": dict(accepted_debt or {})}
+        try:
+            with SQLiteTranslationMemory(self.config.tm.database) as tm, tm._review_with_images(
+                entries, allow_remote_override, guard, history,
+            ) as (outcome, before, after):
+                events = [
+                    ReviewDecisionEvent(
+                        action="accept_debt" if accepted_debt else action,
+                        run_id=run_id, targets=(identity,), translation=edits[identity],
+                        reason=reason, actor=actor, details=details,
+                        before={identity: before.get(identity)},
+                        after={identity: after[identity]} if self._capture_after else {},
+                    )
+                    for identity in outcome.written
+                ]
+                if self._pending:
+                    self._pending.stage(events, "commit", tm, history)
+        except TMGuardError as exc:
+            raise ReviewConflict(str(exc)) from exc
+        revision, _ = self._record(run_id, events, expected_log_revision, mode="commit", history=history)
         return CommitOutcome(
             audit_id=audit_id,
             requested=len(edits),
@@ -758,27 +778,22 @@ class ReviewService:
     _capture_after = False
     _guard_unify = None
 
-    def _write_edits(self, index, edits, allow_remote_override, guard):
-        """Capture every before-image; only successfully written rows get an event."""
-        with SQLiteTranslationMemory(self.config.tm.database) as tm:
-            entries = []
-            for identity, text in edits.items():
-                unit = index.units[identity]
-                entries.append(TMEntry(
-                    stable_identity=identity,
-                    project_id=self.config.project.id,
-                    adapter_id=unit["adapter_id"],
-                    relative_path=unit["relative_path"],
-                    logical_key=unit["logical_key"],
-                    source_text=unit["source_text"],
-                    source_fingerprint=unit["source_fingerprint"],
-                    translation=text,
-                    **HUMAN_REVIEW_FIELDS,
-                ))
-            try:
-                return tm._review_with_images(entries, allow_remote_override, guard)
-            except TMGuardError as exc:
-                raise ReviewConflict(str(exc)) from exc
+    def _review_entries(self, index, edits):
+        entries = []
+        for identity, text in edits.items():
+            unit = index.units[identity]
+            entries.append(TMEntry(
+                stable_identity=identity,
+                project_id=self.config.project.id,
+                adapter_id=unit["adapter_id"],
+                relative_path=unit["relative_path"],
+                logical_key=unit["logical_key"],
+                source_text=unit["source_text"],
+                source_fingerprint=unit["source_fingerprint"],
+                translation=text,
+                **HUMAN_REVIEW_FIELDS,
+            ))
+        return entries
 
     def unify(
         self,

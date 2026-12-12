@@ -53,9 +53,12 @@ class ReviewDecisionEvent:
                 self, "decided_at", datetime.now(timezone.utc).isoformat()
             )
 
+    def _payload(self):
+        return {"schema_version": SCHEMA_VERSION, **vars(self)}
+
     def to_line(self) -> str:
         # JSON already encodes tuples as arrays, including targets.
-        return json.dumps({"schema_version": SCHEMA_VERSION, **asdict(self)}, ensure_ascii=False, sort_keys=True)
+        return json.dumps(self._payload(), ensure_ascii=False, sort_keys=True, default=asdict)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "ReviewDecisionEvent":
@@ -100,12 +103,21 @@ class ReviewDecisionLog:
 
     def _visible_ids(self, events: Sequence[ReviewDecisionEvent]) -> set[str]:
         """On append failure, read each affected shard once. Do not hide read errors."""
+        expected = {event.decision_id: event for event in events}
         found = set()
         with self._LOCK:
             for path in {self._shard_for(event.decided_at) for event in events}:
                 try:
                     with path.open(encoding="utf-8") as stream:
-                        found.update(json.loads(line)["decision_id"] for line in stream if line.strip())
+                        for line in stream:
+                            if not line.strip():
+                                continue
+                            item = json.loads(line)
+                            key = item["decision_id"]
+                            if key in expected:
+                                if key in found or item != json.loads(expected[key].to_line()):
+                                    raise ValueError(f"ambiguous review decision: {key}")
+                                found.add(key)
                 except FileNotFoundError:
                     pass
         return found
@@ -138,7 +150,8 @@ class ReviewDecisionLog:
                 text = shard.read_text(encoding="utf-8")
             except OSError:
                 continue
-            for line in text.splitlines():
+            # U+0085, U+2028 and U+2029 are valid inside a translated string.
+            for line in text.split("\n"):
                 if not line.strip():
                     continue
                 events.append(ReviewDecisionEvent.from_payload(json.loads(line)))
@@ -163,8 +176,13 @@ class ReviewDecisionLog:
                     event.to_line()
                 )
             for shard, lines in by_shard.items():
-                with open(shard, "a", encoding="utf-8", newline="\n") as handle:
-                    handle.write("\n".join(lines) + "\n")
+                with open(shard, "a+b") as handle:
+                    # A crash can leave a whole JSON object missing just the final LF.
+                    if handle.tell():
+                        handle.seek(-1, os.SEEK_END)
+                        if handle.read(1) != b"\n":
+                            handle.write(b"\n")
+                    handle.write(("\n".join(lines) + "\n").encode("utf-8"))
                     handle.flush()
                     os.fsync(handle.fileno())
             return self.revision()

@@ -199,7 +199,7 @@ class SQLiteTranslationMemory:
         else:
             self.connection.commit()
 
-    def _store(self, connection, sql, entries, before=None):
+    def _store(self, connection, sql, entries, before=None, history=None):
         """Archive pre-batch formals under the caller's write transaction."""
         now = datetime.now(timezone.utc).isoformat()
         # Archive only changed formals. Old read-only schemas may lack the
@@ -220,7 +220,11 @@ class SQLiteTranslationMemory:
         for entry in formal:
             key = entry.stable_identity
             if key in existing and existing[key] != entry.source_fingerprint:
+                if history is not None:
+                    prior = self._archive_image(key, existing[key])
                 connection.execute(_ARCHIVE_SQL, (now, key, entry.source_fingerprint))
+                if history is not None:
+                    history[key] = (prior, self._archive_image(key, existing[key]))
         connection.executemany(sql, (self._values(entry, now) for entry in entries))
 
     def upsert(self, entry: TMEntry) -> None:
@@ -293,18 +297,18 @@ class SQLiteTranslationMemory:
         A human formal write could pass both SQL guards and overwrite a remote
         translation. Only explicit override permits that, even for non-formal stages.
         """
-        outcome, _, _ = self._human_batch(
-            self._UPSERT_SQL, entries, allow_remote_override, reject_guarded,
-        )
-        return outcome
+        with self._human_batch(self._UPSERT_SQL, entries, allow_remote_override, reject_guarded) as (outcome, _, _):
+            return outcome
 
-    def _review_with_images(self, entries, allow_remote_override, guard):
-        """The dashboard journals the exact changes made under this transaction."""
-        return self._human_batch(self._UPSERT_SQL, entries, allow_remote_override, False, guard)
+    def _review_with_images(self, entries, allow_remote_override, guard, history):
+        return self._human_batch(self._UPSERT_SQL, entries, allow_remote_override, False, guard, history)
 
-    def _human_batch(self, sql, entries, allow_remote_override, reject_guarded, guard=None):
+    @contextmanager
+    def _human_batch(self, sql, entries, allow_remote_override, reject_guarded, guard=None, history=None):
+        """Keep the transaction open until the caller has staged any recovery evidence."""
         if not entries:
-            return HumanWriteResult(()), {}, {}
+            yield HumanWriteResult(()), {}, {}
+            return
         for entry in entries:
             self._assert_human_review_shape(entry)
 
@@ -328,7 +332,7 @@ class SQLiteTranslationMemory:
                 )
             keys = tuple(entry.stable_identity for entry in writable)
             if writable:
-                self._store(connection, sql, writable, before)
+                self._store(connection, sql, writable, before, history)
             after = self.rows_for(keys)
             for entry in writable:
                 mismatch = self._readback_mismatch(entry, after.get(entry.stable_identity))
@@ -336,7 +340,7 @@ class SQLiteTranslationMemory:
                     raise TMGuardError(
                         f"human review write did not land for {entry.stable_identity}: {mismatch}"
                     )
-            return HumanWriteResult(keys, tuple(guarded)), before, after
+            yield HumanWriteResult(keys, tuple(guarded)), before, after
 
     @staticmethod
     def _assert_human_review_shape(entry: TMEntry) -> None:
@@ -508,13 +512,22 @@ class SQLiteTranslationMemory:
 
     def _restore_if_unchanged(
         self, snapshots: Sequence[dict], expected_rows: Mapping[str, Optional[dict]],
-        *, require_human: bool = False,
+        *, require_human: bool = False, history=None,
     ) -> dict[str, Optional[dict]]:
-        """Compare exact rows and capture the restored rows under one write lock.
+        with self._restore_batch(snapshots, expected_rows, require_human=require_human, history=history) as rows:
+            return rows
 
-        Direct undo also requires panel authorship. Only compensation for a
-        failed audit append can replace a non-human row restored by undo.
-        """
+    def _archive_image(self, key, fingerprint):
+        # Undo also preserves unusable entries, so do not filter through lookup().
+        row = self.connection.execute(
+            "SELECT * FROM tm_source_history WHERE stable_identity = ? AND source_fingerprint = ?",
+            (key, fingerprint),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    @contextmanager
+    def _restore_batch(self, snapshots, expected_rows, *, require_human=False, history=None):
+        """Undo, including any overwritten source archive, in a single guarded transaction."""
         with self.transaction() as connection:
             keys = [snapshot.get("stable_identity") for snapshot in snapshots]
             valid_keys = all(isinstance(key, str) and key for key in keys)
@@ -524,27 +537,53 @@ class SQLiteTranslationMemory:
             for snapshot, key in zip(snapshots, keys):
                 if require_human:
                     self._require_panel_row(key, current.get(key))
-                if current.get(key) != expected_rows[key]:
-                    raise TMGuardError(f"recovery row changed since revert: {key}")
                 row = snapshot.get("row")
+                # A second recovery can follow a crash between rollback and ledger save.
+                if current.get(key) != expected_rows[key] and not (
+                    history is not None and current.get(key) == row
+                ):
+                    raise TMGuardError(f"recovery row changed since revert: {key}")
                 if "row" not in snapshot or (
                     row is not None and (not isinstance(row, Mapping) or row.get("stable_identity") != key)
                 ):
                     raise TMGuardError(f"invalid recovery snapshot for {key}")
-                self._replace_snapshot(connection, key, row)
+                if history and key in history:
+                    self._restore_archive(key, *history[key])
+                if current.get(key) != row:
+                    self._replace_snapshot(connection, key, row)
             restored = self.rows_for(keys)
-            return {key: restored.get(key) for key in keys}
+            yield {key: restored.get(key) for key in keys}
+
+    def _restore_archive(self, key, prior, written):
+        fingerprint = written["source_fingerprint"]
+        archived = self._archive_image(key, fingerprint)
+        if archived == prior:
+            return
+        if archived != written:
+            raise TMGuardError(f"recovery history changed since review: {key}")
+        self.connection.execute(
+            "DELETE FROM tm_source_history WHERE stable_identity = ? AND source_fingerprint = ?",
+            (key, fingerprint),
+        )
+        if prior is not None:
+            if prior["stable_identity"] != key or prior["source_fingerprint"] != fingerprint:
+                raise TMGuardError(f"invalid recovery archive for {key}")
+            self._insert_snapshot(self.connection, "tm_source_history", prior)
 
     @staticmethod
     def _replace_snapshot(connection: sqlite3.Connection, identity: str, row: Optional[dict]) -> None:
         connection.execute("DELETE FROM tm_entries WHERE stable_identity = ?", (identity,))
         if row is not None:
-            # Older DBs can have a different column order after migration.
-            columns = ['"' + name.replace('"', '""') + '"' for name in row]
-            connection.execute(
-                f"INSERT INTO tm_entries ({','.join(columns)}) VALUES ({_marks(columns)})",
-                tuple(row.values()),
-            )
+            SQLiteTranslationMemory._insert_snapshot(connection, "tm_entries", row)
+
+    @staticmethod
+    def _insert_snapshot(connection, table, row):
+        # Older DBs can have a different column order after migration.
+        columns = ['"' + name.replace('"', '""') + '"' for name in row]
+        connection.execute(
+            f"INSERT INTO {table} ({','.join(columns)}) VALUES ({_marks(columns)})",
+            tuple(row.values()),
+        )
 
     def upsert_shadow_many(self, entries: Sequence[TMEntry]) -> None:
         """Refresh legacy shadow rows without modifying native or formal entries."""
