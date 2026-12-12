@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
 import typer
 
+from localizer.application._run_views import _bundle_paths, _issue_context, _run_counts
 from localizer.application.scan import ResourceScanner
 from localizer.application.local_build import BuildMode
 from localizer.application.project_runner import ProjectRunner
@@ -67,15 +69,6 @@ def _run_config(config: Path, variant: Optional[str], *run_ids: str, version=Non
         raise typer.BadParameter(str(exc)) from exc
 
 
-def _run_counts(result) -> dict:
-    return {
-        "units": result.extracted_units,
-        "tm_hits": result.tm_hits,
-        "machine_successes": result.machine_successes,
-        "failed_units": result.failed_units,
-    }
-
-
 @app.command("validate-config")
 def validate_config(config: Path = typer.Argument(..., exists=True, dir_okay=False)) -> None:
     try:
@@ -126,8 +119,7 @@ def build_project(
         "version": loaded.project.game_version,
         "output": str(build.output_root),
         "qa_report": str(build.qa_json),
-        "artifact": str(build.bundle.artifact) if build.bundle else None,
-        "manifest": str(build.bundle.manifest) if build.bundle else None,
+        **_bundle_paths(build),
         "variant": loaded.active_variant or None,
         **_run_counts(result),
     })
@@ -534,10 +526,7 @@ def qa_accept_debt(
             code=item.get("code", ""),
             severity=item.get("severity", ""),
             message=item.get("message", ""),
-            stable_identity=item.get("stable_identity"),
-            relative_path=item.get("relative_path"),
-            details=item.get("details") or {},
-            provenance=item.get("provenance", "unknown"),
+            **_issue_context(item),
         )
         for item in payload.get("issues", [])
     ]
@@ -648,23 +637,15 @@ def review_retire(
         }
         if apply and identities:
             backup_path = backup or (
-                loaded.tm.database.parent
-                / "backups"
-                / (
-                    "tm-before-review-retire-"
-                    + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-                    + ".sqlite3"
-                )
+                loaded.tm.database.parent / "backups"
+                / f"tm-before-review-retire-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.sqlite3"
             )
             backup_path = Path(backup_path).expanduser().resolve()
             if backup_path.exists():
                 raise typer.BadParameter(f"backup already exists: {backup_path}")
             backup_path.parent.mkdir(parents=True, exist_ok=True)
-            destination = sqlite3.connect(str(backup_path))
-            try:
+            with closing(sqlite3.connect(str(backup_path))) as destination:
                 tm.connection.backup(destination)
-            finally:
-                destination.close()
             result["backup"] = str(backup_path)
             approved = set(identities)
             result["removed"] = tm.retire_stale_formal_entries(

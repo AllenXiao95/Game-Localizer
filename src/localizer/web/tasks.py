@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
+from localizer.application._run_views import _bundle_paths, _run_counts
 from localizer.application.local_build import BuildMode
 from localizer.application.artifact import ReleaseBundle
 from localizer.application.publish import PublishOrchestrator
@@ -730,14 +731,10 @@ class TaskService(_TaskQueue):
         build = result.build
         gate = build.quality_gate
         return {
-            "extracted_units": result.extracted_units,
-            "tm_hits": result.tm_hits,
-            "machine_successes": result.machine_successes,
-            "failed_units": result.failed_units,
+            **_run_counts(result, units_key="extracted_units"),
             "quality_gate": self._gate_result(gate, gate.passed),
             "output_root": str(build.output_root),
-            "artifact": str(build.bundle.artifact) if build.bundle else None,
-            "manifest": str(build.bundle.manifest) if build.bundle else None,
+            **_bundle_paths(build),
             "rebuild": result.rebuild.as_dict() if getattr(result, "rebuild", None) else None,
         }
 
