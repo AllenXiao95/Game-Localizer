@@ -1,5 +1,62 @@
 # 性能、兼容性与历史回归验证
 
+## 第二轮 · 任务编排、审查与存储
+
+本轮从 `3d1d1e7` 到 `e6b32d5`，沿用第一轮的行数口径和本地环境。完整的第一轮数据在下方。
+
+| 改动所涉及的生产文件（含拆出的新文件） | 第一轮 | 第二轮 | 净变化 |
+| --- | ---: | ---: | ---: |
+| 任务、批次、运行器、环境和服务端入口 | 3,994 | 3,580 | −414 |
+| 审查、撤销、索引、历史、日志和状态 | 3,255 | 2,679 | −576 |
+| SQLite 翻译记忆和数据库结构 | 1,175 | 1,081 | −94 |
+| 上述 18 个文件 | 8,424 | 7,340 | −1,084 |
+| 全部 src | 23,391 | 22,307 | −1,084 |
+| tests | 19,493 | 20,414 | +921 |
+| benchmarks/*.py | 272 | 358 | +86 |
+
+生产代码相对最初的 `e5f8607` 减少 1,846 行（7.64%）。未达到减半目标。
+
+### 运行边界与失败处理
+
+- [任务队列](../src/localizer/web/_task_queue.py)管理排队、执行、终态写入和清理。构建与重建持有运行目录，发布只写回执。恢复时先验证检查点，再独占目录并复核原快照。拒收任务会还原原文件；终态落盘失败时内存显示失败，保留磁盘检查点。临时环境变量覆盖期间会阻塞其他依赖进程环境的 Web 预检或运行。
+- [运行器](../src/localizer/application/project_runner.py)为每次执行建立独立状态，工作线程处理独立资源，协调线程按原顺序收集结果。[批次编排](../src/localizer/application/batch_orchestrator.py)区分计费、重试、缩批和质量检查。
+- [项目历史](../src/localizer/web/review_recovery.py)在完整事件流上判断最新状态，先筛选分页，再批量获取当前译文。一次请求内，每个关联运行的索引最多解析一次。
+- [SQLite 写入](../src/localizer/adapters/storage/sqlite_tm.py)在事务内读取原值、检查保护条件并回读新值。提交与撤回共用日志失败处理。已写入的决策保留，未登记的记录只有在当前完整行仍与本次写入一致时才可整批回滚。日志不可读或他人已经更新时报告冲突。SQLite 与月度 JSONL 仍是独立存储，不能保证进程被强制终止时跨文件原子提交。
+
+### 复测与结果
+
+使用临时目录、真实 SQLite 数据库、每条一项的独立审查操作、同一运行，首页取 20 项。下表为预热后 5 次中位数。两种规模的前后返回值 SHA-256 分别相同。
+
+| 审查操作 | 第一轮 | 第二轮 | 提速 | 数据库打开次数和索引读取次数（各自） |
+| ---: | ---: | ---: | ---: | ---: |
+| 400 | 758.63 ms | 8.23 ms | 92.17× | 400 → 1 |
+| 1,000 | 3,973.71 ms | 24.68 ms | 161.01× | 1,000 → 1 |
+
+另测 2,000 条正式记录，7 次中位数。插入 28.58 → 24.71 ms，异源替换并归档 67.31 → 54.20 ms，过期退休 60.58 → 42.72 ms。大型全命中预览 36.19 → 35.88 ms，输出哈希保持不变。术语候选索引有首次加载成本，2,003 条术语的单条高亮首次查询约 2.65 → 6.72 ms，预热后约 1.86 → 0.48 ms。均为本地合成负载。
+
+```bash
+git worktree add --detach ../localizer-round1 3d1d1e7
+for tree in ../localizer-round1/src src
+do
+  PYTHONPATH="$tree" python benchmarks/bench_history.py --audits 400
+  PYTHONPATH="$tree" python benchmarks/bench_history.py --audits 1000
+  PYTHONPATH="$tree" python benchmarks/bench_preview.py --repeats 7
+done
+PYTHONPATH=src python -X utf8 -m unittest discover -s tests
+```
+
+| 本地环境 | 第一轮 | 第二轮 |
+| --- | --- | --- |
+| Pydantic 2.13.4 | 843 项，跳过 4 | Ran 878 tests in 44.394s · OK (skipped=4) |
+| Pydantic 1.10.27 | 843 项，跳过 4 | Ran 878 tests in 44.439s · OK (skipped=4) |
+| 全部可选依赖 | 843 项，跳过 3 | Ran 878 tests in 44.448s · OK (skipped=3) |
+
+保留 843 个已有测试入口，新增 35 个。原有“服务端必须重新校验”测试从匹配源码文本改为实际调用校验器并检查拒写和日志。新增 [任务](../tests/test_task_boundaries.py)、[运行器](../tests/test_runner_boundaries.py)、[批次](../tests/test_batch_boundaries.py)、[审查](../tests/test_review_boundaries.py)、[撤销](../tests/test_recovery_boundaries.py) 和 [存储](../tests/test_storage_boundaries.py) 边界测试。
+
+临时差分脚本比对 1,254 个公开签名、19 组 CLI、54 组 HTTP，均一致。2,000 组批次轨迹、12,000 次检查点操作、400 次存储变更与 2,400 次查询、709 组历史和恢复用例结果一致。两版使用相同的 Python 哈希种子时，2,522 组审查输出逐字节一致。多条人工译文不一致时，旧版和新版的分组摘要都可能随进程哈希种子选择不同的示例译文。160 组任务差分里，8 组差异仅来自执行器拒收后的快照清理。两个过期审查版本请求仍按原约定返回 HTTP 500，详见文末。
+
+## 第一轮 · 性能与历史修复
+
 基线为 `e5f8607`，对照的程序和测试为 `73fb641`。下列数据来自同一台 Linux 主机，使用 Python 3.12.16 和 Node 24.24.0，输入全部为合成数据。计时使用 `perf_counter`，倍数取两版耗时中位数之比。
 
 ## 离线性能
