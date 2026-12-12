@@ -70,60 +70,39 @@ class GettextAdapter:
                 "tcomment": entry.tcomment,
                 "flags": tuple(entry.flags),
             }
-            if entry.msgid_plural:
-                plural_indexes = sorted(entry.msgstr_plural, key=lambda value: int(value))
-                if not plural_indexes:
-                    plural_indexes = ["0", "1"]
-                for raw_index in plural_indexes:
-                    plural_index = int(raw_index)
-                    if self.layout == "keyed_source":
-                        source_text = entry.msgstr_plural.get(raw_index, "")
-                        translation = ""
-                    else:
-                        source_text = entry.msgid if plural_index == 0 else entry.msgid_plural
-                        translation = entry.msgstr_plural.get(raw_index, "")
-                    if not source_text.strip():
-                        if self.empty_source == "error":
-                            raise ValueError(
-                                f"empty Gettext source at {relative_path}:{logical_base}"
-                            )
-                        continue
-                    if not self._source_is_selected(source_text):
-                        continue
-                    units.append(
-                        self._unit(
-                            relative_path=relative_path,
-                            logical_key=f"{logical_base}[plural={plural_index}]",
-                            source_text=source_text,
-                            translation=translation,
-                            context=entry.msgctxt,
-                            plural_index=plural_index,
-                            metadata=metadata,
-                        )
-                    )
-            else:
-                source_text = entry.msgstr if self.layout == "keyed_source" else entry.msgid
-                translation = "" if self.layout == "keyed_source" else entry.msgstr
+            for plural_index, msgid, msgstr in self._forms(entry):
+                source_text, translation = (
+                    (msgstr, "") if self.layout == "keyed_source" else (msgid, msgstr)
+                )
                 if not source_text.strip():
                     if self.empty_source == "error":
-                        raise ValueError(
-                            f"empty Gettext source at {relative_path}:{logical_base}"
-                        )
+                        raise ValueError(f"empty Gettext source at {relative_path}:{logical_base}")
                     continue
                 if not self._source_is_selected(source_text):
                     continue
+                key = logical_base if plural_index is None else f"{logical_base}[plural={plural_index}]"
                 units.append(
                     self._unit(
                         relative_path=relative_path,
-                        logical_key=logical_base,
+                        logical_key=key,
                         source_text=source_text,
                         translation=translation,
                         context=entry.msgctxt,
-                        plural_index=None,
+                        plural_index=plural_index,
                         metadata=metadata,
                     )
                 )
         return tuple(units)
+
+    @staticmethod
+    def _forms(entry) -> Iterable[Tuple[Optional[int], str, str]]:
+        if not entry.msgid_plural:
+            yield None, entry.msgid, entry.msgstr
+            return
+        for raw_index in sorted(entry.msgstr_plural, key=int) or ("0", "1"):
+            index = int(raw_index)
+            msgid = entry.msgid if index == 0 else entry.msgid_plural
+            yield index, msgid, entry.msgstr_plural.get(raw_index, "")
 
     def render(
         self, units: Sequence[TranslationUnit], source: Path, destination: Path

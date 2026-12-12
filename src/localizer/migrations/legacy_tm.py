@@ -9,7 +9,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMEntry
 from localizer.domain.translation_unit import TranslationUnit
-from localizer.adapters.storage.glossary import GlossaryTerm
+from localizer.adapters.storage.glossary import GlossaryIndex, GlossaryTerm
 from localizer.rules.placeholder import PlaceholderRule
 from localizer.rules.validation import ValidationRule
 from localizer.infrastructure.atomic_io import AtomicIO
@@ -57,6 +57,7 @@ class LegacyTMSynchronizer:
         # legacy_clean、被坐标回填直接命中，**模型永远没有重译机会** ——
         # QA 只能在构建期发现，而那时它已经是唯一候选，只能整包阻断。
         self.glossary_terms = tuple(glossary_terms)
+        self._glossary_index = GlossaryIndex(self.glossary_terms)
 
     def sync(
         self,
@@ -197,7 +198,7 @@ class LegacyTMSynchronizer:
         )
         if validation.failed:
             return "legacy_quarantined", validation.issues[0].code
-        for term in self.glossary_terms:
+        for term in self._glossary_index.candidates(self.glossary_terms, unit.source_text):
             # 判据与 LocalBuildPipeline 共用 GlossaryTerm.is_violated_by。
             if term.is_violated_by(
                 unit.source_text, translation, relative_path=unit.relative_path
@@ -258,28 +259,8 @@ class LegacyTMSynchronizer:
             "legacy_quarantined": "quarantined",
             "legacy_unknown": "quarantined",
         }[candidate.classification]
-        restored = provenance.get((unit.relative_path, unit.logical_key))
-        if restored:
-            return TMEntry(
-                stable_identity=unit.stable_identity,
-                project_id=unit.project_id,
-                adapter_id=unit.adapter_id,
-                relative_path=unit.relative_path,
-                logical_key=unit.logical_key,
-                source_text=unit.source_text,
-                source_fingerprint=unit.source_fingerprint,
-                translation=unit.translation or "",
-                match_scope="coordinate_exact",
-                origin=str(restored.get("origin", "legacy")),
-                review_state=str(restored.get("review_state", review_state)),
-                classification=str(
-                    restored.get("classification", candidate.classification)
-                ),
-                stage=restored.get("stage"),
-                quality_state=str(restored.get("quality_state", "passed")),
-                is_formal=bool(restored.get("is_formal", False)),
-                human_authored=bool(restored.get("human_authored", False)),
-            )
+        restored = provenance.get((unit.relative_path, unit.logical_key)) or {}
+        default_quality = "passed" if restored or candidate.classification == "legacy_clean" else "failed"
         return TMEntry(
             stable_identity=unit.stable_identity,
             project_id=unit.project_id,
@@ -289,12 +270,14 @@ class LegacyTMSynchronizer:
             source_text=unit.source_text,
             source_fingerprint=unit.source_fingerprint,
             translation=unit.translation or "",
-            origin="legacy",
-            review_state=review_state,
+            origin=str(restored.get("origin", "legacy")),
+            review_state=str(restored.get("review_state", review_state)),
             match_scope="coordinate_exact",
-            classification=candidate.classification,
-            quality_state="passed" if candidate.classification == "legacy_clean" else "failed",
-            is_formal=False,
+            classification=str(restored.get("classification", candidate.classification)),
+            stage=restored.get("stage"),
+            quality_state=str(restored.get("quality_state", default_quality)),
+            is_formal=bool(restored.get("is_formal", False)),
+            human_authored=bool(restored.get("human_authored", False)),
         )
 
 
@@ -414,8 +397,7 @@ class LegacyTMExporter:
 
         payload: Dict[str, Dict[str, Dict[str, str]]] = {}
         provenance: Dict[str, Dict[str, Dict[str, object]]] = {}
-        seen: Dict[Tuple[str, str], TMEntry] = {}
-        for coordinate, candidates in grouped.items():
+        for candidates in grouped.values():
             winner = max(candidates, key=self._authority_rank)
             for loser in candidates:
                 if loser is winner:
@@ -432,7 +414,6 @@ class LegacyTMExporter:
                         "dropped_reason": self._authority_reason(loser),
                     }
                 )
-            seen[coordinate] = winner
             payload.setdefault(winner.relative_path, {})[winner.logical_key] = {
                 self.SOURCE_KEY: winner.source_text,
                 self.TARGET_KEY: winner.translation,
@@ -476,7 +457,7 @@ class LegacyTMExporter:
             destination=str(target.resolve()),
             export_hash=export_hash,
             total_rows=len(rows),
-            exported=len(seen),
+            exported=len(grouped),
             withheld=dict(withheld),
             collisions=tuple(collisions),
             protected_exported=protected,

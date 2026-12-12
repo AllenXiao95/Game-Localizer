@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -295,14 +296,7 @@ class JsonCheckpoint:
                     "updated_at": now,
                 }
             )
-            self.workers[worker_id] = {
-                "state": "running",
-                "resource_path": resource_path,
-                "batch_id": None,
-                "batch_size": 0,
-                "batch_state": None,
-                "updated_at": now,
-            }
+            self._update_worker(worker_id, resource_path, "running", now)
             self._flush(force=True)
 
     def start_batch(
@@ -359,22 +353,16 @@ class JsonCheckpoint:
             if state == "planned":
                 event["identities"] = list(identities)
             self.batches.append(event)
-            self.metrics["requests"] = int(
-                self.metrics.get("requests", 0)) + request_delta
-            self.metrics["input_tokens"] = int(
-                self.metrics.get("input_tokens", 0)
-            ) + input_tokens
-            self.metrics["output_tokens"] = int(
-                self.metrics.get("output_tokens", 0)
-            ) + output_tokens
-            self.workers[worker_id] = {
-                "state": "running",
-                "resource_path": resource_path,
-                "batch_id": batch_id,
-                "batch_size": len(identities),
-                "batch_state": state,
-                "updated_at": event["timestamp"],
-            }
+            for field, delta in (
+                ("requests", request_delta),
+                ("input_tokens", input_tokens),
+                ("output_tokens", output_tokens),
+            ):
+                self.metrics[field] = int(self.metrics.get(field, 0)) + delta
+            self._update_worker(
+                worker_id, resource_path, "running", event["timestamp"],
+                batch_id=batch_id, batch_size=len(identities), batch_state=state,
+            )
             if resource_path:
                 resource = self.resources.setdefault(resource_path, {})
                 resource.update(
@@ -393,16 +381,25 @@ class JsonCheckpoint:
                     ) + 1
                 if state == "submitted":
                     resource["requests"] = int(resource.get("requests") or 0) + 1
-                resource["input_tokens"] = int(
-                    resource.get("input_tokens") or 0
-                ) + input_tokens
-                resource["output_tokens"] = int(
-                    resource.get("output_tokens") or 0
-                ) + output_tokens
+                for field, delta in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+                    resource[field] = int(resource.get(field) or 0) + delta
             # 只有批次的**终态**值得立刻落盘。submitted/received/parsed/validated
             # 是纯观测态，断点恢复只依赖 units 与批次终态，它们丢了不影响正确性，
             # 却贡献了 96 文件规模下 769 次 flush 里的大部分。
             self._flush(force=state in _DURABLE_BATCH_STATES)
+
+    def _update_worker(self, worker_id: str, path: str, state: str, now: str, **batch) -> None:
+        # Replace stale batch fields under the caller's lock. Each caller
+        # still chooses whether this state requires an immediate flush.
+        self.workers[worker_id] = {
+            "state": state,
+            "resource_path": path,
+            "batch_id": None,
+            "batch_size": 0,
+            "batch_state": None,
+            **batch,
+            "updated_at": now,
+        }
 
     def set_worker(
         self,
@@ -414,14 +411,10 @@ class JsonCheckpoint:
         batch_size: int = 0,
     ) -> None:
         with self._lock:
-            self.workers[worker_id] = {
-                "state": state,
-                "resource_path": resource_path,
-                "batch_id": batch_id,
-                "batch_size": batch_size,
-                "batch_state": None,
-                "updated_at": self._now(),
-            }
+            self._update_worker(
+                worker_id, resource_path, state, self._now(),
+                batch_id=batch_id, batch_size=batch_size,
+            )
             self._flush()
 
     def complete_resource(self, worker_id: str, resource_path: str) -> None:
@@ -445,14 +438,7 @@ class JsonCheckpoint:
                     "updated_at": now,
                 }
             )
-            self.workers[worker_id] = {
-                "state": "idle",
-                "resource_path": resource_path,
-                "batch_id": None,
-                "batch_size": 0,
-                "batch_state": None,
-                "updated_at": now,
-            }
+            self._update_worker(worker_id, resource_path, "idle", now)
             self._flush(force=True)
 
     def fail_resource(self, worker_id: str, resource_path: str, reason: str) -> None:
@@ -469,15 +455,10 @@ class JsonCheckpoint:
                     "updated_at": now,
                 }
             )
-            self.workers[worker_id] = {
-                "state": "failed",
-                "resource_path": resource_path,
-                "batch_id": resource.get("batch_id"),
-                "batch_size": 0,
-                "batch_state": "failed",
-                "reason": reason,
-                "updated_at": now,
-            }
+            self._update_worker(
+                worker_id, resource_path, "failed", now, batch_id=resource.get("batch_id"),
+                batch_state="failed", reason=reason,
+            )
             # 这里是**异常路径**：调用方刚捕获了一个业务首因，正要把它上抛。
             # 落盘再抛第二个异常会把首因完全吞掉（`raise` 语句根本执行不到），
             # 用户只看到「存取被拒」，真正的原因永远查不到。
@@ -687,37 +668,23 @@ class BatchOrchestrator:
         active_path = resource_path or self._resource_label(units)
         self._resource_path = active_path
         self._worker_id = worker_id
-        self.checkpoint.start_resource(
-            worker_id,
-            active_path,
-            [unit.stable_identity for unit in units],
-        )
+        identities = [unit.stable_identity for unit in units]
+        self.checkpoint.start_resource(worker_id, active_path, identities)
         results: Dict[str, UnitResult] = {}
         pending = []
         resource_failed = False
-        for unit in units:
-            existing = self.checkpoint.succeeded(unit.stable_identity)
+        for unit, identity in zip(units, identities):
+            existing = self.checkpoint.succeeded(identity)
             if existing is not None:
-                results[unit.stable_identity] = UnitResult(
-                    unit.stable_identity, existing, "succeeded"
-                )
-            else:
-                placeholder_map = self._placeholder_rule_for(unit.adapter_id).mask(
-                    unit.source_text, namespace=unit.stable_identity
-                )
-                self.placeholder_maps[unit.stable_identity] = placeholder_map
-                unknown = self._placeholder_rule_for(
-                    unit.adapter_id
-                ).find_unmasked_candidates(placeholder_map.masked_text)
-                if unknown:
-                    self.unknown_placeholders[unit.stable_identity] = unknown
-                pending.append(
-                    replace(
-                        unit,
-                        source_text=placeholder_map.masked_text,
-                        placeholders=placeholder_map.tokens,
-                    )
-                )
+                results[identity] = UnitResult(identity, existing, "succeeded")
+                continue
+            rule = self._placeholder_rule_for(unit.adapter_id)
+            masked = rule.mask(unit.source_text, namespace=identity)
+            self.placeholder_maps[identity] = masked
+            unknown = rule.find_unmasked_candidates(masked.masked_text)
+            if unknown:
+                self.unknown_placeholders[identity] = unknown
+            pending.append(replace(unit, source_text=masked.masked_text, placeholders=masked.tokens))
         try:
             for batch in self.batch_planner.plan(pending):
                 estimate = self.batch_planner.estimate(batch)
@@ -735,18 +702,16 @@ class BatchOrchestrator:
         except BudgetExceeded as exc:
             issue = QAIssue("budget_exceeded", "error", str(exc), {})
             for unit in pending:
-                if unit.stable_identity in results:
+                identity = unit.stable_identity
+                if identity in results:
                     continue
-                existing = self.checkpoint.succeeded(unit.stable_identity)
+                existing = self.checkpoint.succeeded(identity)
                 if existing is not None:
-                    results[unit.stable_identity] = UnitResult(
-                        unit.stable_identity, existing, "succeeded"
-                    )
+                    results[identity] = UnitResult(identity, existing, "succeeded")
                 else:
-                    failed = UnitResult(
-                        unit.stable_identity, None, "failed", (issue,))
+                    failed = UnitResult(identity, None, "failed", (issue,))
                     self.checkpoint.record_result(failed)
-                    results[unit.stable_identity] = failed
+                    results[identity] = failed
         except Exception as exc:
             resource_failed = True
             self.checkpoint.fail_resource(worker_id, active_path, str(exc))
@@ -776,7 +741,7 @@ class BatchOrchestrator:
         """翻译一个批次。
 
         `timeout_splits_left` 是读超时缩批的**全局预算**，随递归向下传递而**不重置**。
-        这是这次改动的要害：原来 `_fail_or_split` 递归进 `_process` 会把
+        这是这次改动的要害：原来缩批时递归进 `_process` 会把
         `transient_attempt` 归零、退避随之重置，实测持续 429 下 16 条批次打出
         93 次请求（16,16,16,8,8,8,4,4,4,2,2,2,1,1,1…）。所以缩批本身不是问题，
         **缩批顺带把重试预算也重置了**才是。这个预算只减不增。
@@ -791,20 +756,17 @@ class BatchOrchestrator:
             resource_path=self._resource_path,
             worker_id=self._worker_id,
         )
+        record = partial(
+            self.checkpoint.record_batch, identities, batch_id=batch_id,
+            resource_path=self._resource_path, worker_id=self._worker_id,
+        )
         protocol_repair_used = False
         transient_attempt = 0
         while True:
             repair = protocol_repair_used
             try:
                 self._check_request_budget()
-                self.checkpoint.record_batch(
-                    identities,
-                    "submitted",
-                    batch_id=batch_id,
-                    resource_path=self._resource_path,
-                    worker_id=self._worker_id,
-                    request_delta=1,
-                )
+                record("submitted", request_delta=1)
                 response = self.provider.translate(
                     self.composer.compose(units, repair=repair), units
                 )
@@ -813,24 +775,14 @@ class BatchOrchestrator:
                 self.output_tokens += response.usage.output_tokens
                 # Provider 已经返回即产生实际消耗。先落盘 usage，再解析协议；
                 # 即便后续因编号、截断等问题重试，WebUI 和预算也不能漏记 Token。
-                self.checkpoint.record_batch(
-                    identities,
+                record(
                     "received",
-                    batch_id=batch_id,
-                    resource_path=self._resource_path,
-                    worker_id=self._worker_id,
                     input_tokens=response.usage.input_tokens,
                     output_tokens=response.usage.output_tokens,
                 )
                 self._check_token_budget()
                 parsed = self.parser.parse(response, len(units))
-                self.checkpoint.record_batch(
-                    identities,
-                    "parsed",
-                    batch_id=batch_id,
-                    resource_path=self._resource_path,
-                    worker_id=self._worker_id,
-                )
+                record("parsed")
                 break
             except TransientProviderError as exc:
                 self.requests += 1
@@ -851,14 +803,7 @@ class BatchOrchestrator:
                                 f"read timeout and bisection budget exhausted: {exc}",
                                 batch_id=batch_id,
                             )
-                        self.checkpoint.record_batch(
-                            identities,
-                            "split_required",
-                            f"read timeout on {len(units)} units: {exc}",
-                            batch_id=batch_id,
-                            resource_path=self._resource_path,
-                            worker_id=self._worker_id,
-                        )
+                        record("split_required", f"read timeout on {len(units)} units: {exc}")
                         # 预算不重置地传下去 —— 这正是旧实现的病根。
                         return self._split_or_fail(
                             units,
@@ -872,47 +817,15 @@ class BatchOrchestrator:
                         f"provider transient retries exhausted: {exc}",
                         batch_id=batch_id,
                     )
-                self.checkpoint.record_batch(
-                    identities,
-                    "retryable",
-                    str(exc),
-                    batch_id=batch_id,
-                    resource_path=self._resource_path,
-                    worker_id=self._worker_id,
-                )
+                record("retryable", str(exc))
                 self.sleep(float(2 ** (transient_attempt - 1)))
-            except TruncatedResponse as exc:
-                self.checkpoint.record_batch(
-                    identities,
-                    "split_required",
-                    str(exc),
-                    batch_id=batch_id,
-                    resource_path=self._resource_path,
-                    worker_id=self._worker_id,
-                )
-                return self._split_or_fail(
-                    units, str(exc), qa_retry=qa_retry, parent_batch_id=batch_id
-                )
             except (NumberingError, ResponseProtocolError) as exc:
-                if not protocol_repair_used:
+                # A truncated response must be split without a repair attempt.
+                if not isinstance(exc, TruncatedResponse) and not protocol_repair_used:
                     protocol_repair_used = True
-                    self.checkpoint.record_batch(
-                        identities,
-                        "retryable",
-                        str(exc),
-                        batch_id=batch_id,
-                        resource_path=self._resource_path,
-                        worker_id=self._worker_id,
-                    )
+                    record("retryable", str(exc))
                     continue
-                self.checkpoint.record_batch(
-                    identities,
-                    "split_required",
-                    str(exc),
-                    batch_id=batch_id,
-                    resource_path=self._resource_path,
-                    worker_id=self._worker_id,
-                )
+                record("split_required", str(exc))
                 return self._split_or_fail(
                     units, str(exc), qa_retry=qa_retry, parent_batch_id=batch_id
                 )
@@ -924,11 +837,11 @@ class BatchOrchestrator:
                     # 上下文超限是**尺寸问题**，缩批正好能解决；原实现一次性
                     # _fail_all，整批判死且不做任何缩批尝试，用户只看到一个
                     # HTTP 400。这是缩批真正该发挥作用的场合。
-                    return self._fail_or_split(
+                    return self._split_or_fail(
                         units,
                         f"oversized request: {exc}",
                         qa_retry=qa_retry,
-                        batch_id=batch_id,
+                        parent_batch_id=batch_id,
                     )
                 return self._fail_all(units, str(exc), batch_id=batch_id)
 
@@ -945,83 +858,27 @@ class BatchOrchestrator:
                                 normalized, "succeeded", issues)
             self.checkpoint.record_result(result)
             successes.append(result)
-        self.checkpoint.record_batch(
-            identities,
-            "validated",
-            batch_id=batch_id,
-            resource_path=self._resource_path,
-            worker_id=self._worker_id,
-        )
+        record("validated")
         if not failed_units:
-            self.checkpoint.record_batch(
-                identities,
-                "succeeded",
-                batch_id=batch_id,
-                resource_path=self._resource_path,
-                worker_id=self._worker_id,
-            )
+            record("succeeded")
             return tuple(successes)
         # Content QA retries only the failing units. Successful siblings were checkpointed above.
-        if qa_retry:
-            retried = []
-            for unit in failed_units:
-                result = UnitResult(
-                    unit.stable_identity,
-                    None,
-                    "failed",
-                    failed_issues[unit.stable_identity],
-                )
-                self.checkpoint.record_result(result)
-                retried.append(result)
-            self.checkpoint.record_batch(
-                identities,
-                "failed",
-                "content QA retry failed",
-                batch_id=batch_id,
-                resource_path=self._resource_path,
-                worker_id=self._worker_id,
-            )
-            return tuple(successes + retried)
-        self.checkpoint.record_batch(
-            identities,
-            "split_required",
-            f"content QA retry for {len(failed_units)} unit(s)",
-            batch_id=batch_id,
-            resource_path=self._resource_path,
-            worker_id=self._worker_id,
-        )
-        retried = list(self._process(tuple(failed_units), qa_retry=True))
-        retry_by_id = {item.stable_identity: item for item in retried}
-        for unit in failed_units:
-            if unit.stable_identity not in retry_by_id:
-                result = UnitResult(
-                    unit.stable_identity,
-                    None,
-                    "failed",
-                    failed_issues[unit.stable_identity],
-                )
-                self.checkpoint.record_result(result)
-                retried.append(result)
-        return tuple(successes + retried)
+        retried = []
+        if not qa_retry:
+            record("split_required", f"content QA retry for {len(failed_units)} unit(s)")
+            retried = list(self._process(tuple(failed_units), qa_retry=True))
 
-    def _fail_or_split(
-        self,
-        units: Tuple[TranslationUnit, ...],
-        reason: str,
-        *,
-        qa_retry: bool,
-        batch_id: Optional[str] = None,
-        timeout_splits_left: Optional[int] = None,
-    ) -> Tuple[UnitResult, ...]:
-        if len(units) > 1:
-            return self._split_or_fail(
-                units,
-                reason,
-                qa_retry=qa_retry,
-                parent_batch_id=batch_id,
-                timeout_splits_left=timeout_splits_left,
-            )
-        return self._fail_all(units, reason, batch_id=batch_id)
+        # Account for every missing result, including the terminal retry.
+        retry_ids = {item.stable_identity for item in retried}
+        for unit in failed_units:
+            identity = unit.stable_identity
+            if identity not in retry_ids:
+                result = UnitResult(identity, None, "failed", failed_issues[identity])
+                self.checkpoint.record_result(result)
+                retried.append(result)
+        if qa_retry:
+            record("failed", "content QA retry failed")
+        return tuple(successes + retried)
 
     def _split_or_fail(
         self,
@@ -1036,16 +893,10 @@ class BatchOrchestrator:
             return self._fail_all(units, reason, batch_id=parent_batch_id)
         midpoint = len(units) // 2
         return tuple(
-            self._process(
-                units[:midpoint],
-                qa_retry=qa_retry,
-                timeout_splits_left=timeout_splits_left,
-            )
-        ) + tuple(
-            self._process(
-                units[midpoint:],
-                qa_retry=qa_retry,
-                timeout_splits_left=timeout_splits_left,
+            result
+            for half in (units[:midpoint], units[midpoint:])
+            for result in self._process(
+                half, qa_retry=qa_retry, timeout_splits_left=timeout_splits_left,
             )
         )
 
@@ -1126,9 +977,7 @@ class BatchOrchestrator:
         # 译文与源文必然相同。任何键值型格式都有这类条目，判 untranslated
         # 会大批误报并直接阻断 release。
         # unit.source_text 在批次里已经是掩码后的形态，直接用掩码版判据。
-        if not has_meaningful_text(unit.source_text):
-            pass
-        elif summary.text.strip() == original_source.strip():
+        if has_meaningful_text(unit.source_text) and summary.text.strip() == original_source.strip():
             issues.append(
                 QAIssue(
                     "untranslated",

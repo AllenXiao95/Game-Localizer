@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory
-from localizer.adapters.storage.glossary import GlossaryTerm
+from localizer.adapters.storage.glossary import GlossaryIndex, GlossaryTerm
 from localizer.application.artifact import ArtifactBuilder, ReleaseBundle
 from localizer.application.quality_gate import (
     QARecord,
@@ -47,23 +47,6 @@ class UnitInspection:
     # 空译文时被短路掉的下游判据（R03）。不进 qa-report.json，只用于解释
     # 「为什么这条只报了一个 error」。
     suppressed_codes: Tuple[str, ...] = ()
-
-
-# 依赖「译文非空」才有意义的判据。译文为空时它们必然命中，且命中原因
-# 全部是同一个根因 —— 译文压根没产出来。R03：真机 98 个空译派生出
-# 83 条 glossary_violation + 31 条 placeholder_mismatch，98 个失败词条
-# 被报成 212 个 error，审查台把同一件事排了三遍队。
-#
-# 注意这里**只做减法**：不改任何既有记录的 details，所以已登记的 853 条
-# 存量债 debt_key 一个都不失配（棘轮只查 unaccepted，集合变小天然安全）。
-_EMPTY_TRANSLATION_DEPENDENT_CODES = (
-    "placeholder_mismatch",
-    "untranslated",
-    "invalid_control_character",
-    "placeholder_variant_residue",
-    "source_language_residue",
-    "glossary_violation",
-)
 
 
 def resolve_run_output(
@@ -122,6 +105,7 @@ class LocalBuildPipeline:
         self.quality_gate = quality_gate or QualityGate()
         self.artifact_builder = artifact_builder or ArtifactBuilder()
         self.glossary_terms = tuple(glossary_terms)
+        self._glossary_index = GlossaryIndex(self.glossary_terms)
 
     def _placeholder_rule_for(self, adapter_id: str) -> PlaceholderRule:
         rule = self._placeholder_rules.get(adapter_id)
@@ -151,103 +135,49 @@ class LocalBuildPipeline:
             adapter_id=unit.adapter_id,
             relative_path=unit.relative_path,
         )
-        records: List[QARecord] = []
-        for issue in summary.issues:
-            records.append(
-                QARecord(
-                    issue.code,
-                    issue.severity,
-                    issue.message,
-                    unit.stable_identity,
-                    unit.relative_path,
-                    issue.details,
-                    provenance,
-                )
-            )
-        # 译文为空时下游判据**照常计算、但不上报**（R03）。
-        #
-        # 只报主错误是为了消除派生噪声；而「到底压掉了哪几条」必须精确，
-        # 因为审查页的即时复核拿它当"这条编辑之前就有的问题"的基线：
-        # 报少了，把组内既有违规误判成本次新引入，一键统一被硬阻断；
-        # 报多了（比如直接用那张静态清单——里面 4 条在空串上根本不会命中），
-        # 反而会把真正新引入的问题掩盖成"本来就有"。两个方向都会出事，
-        # 所以这里老老实实算一遍，只是不把记录放进 qa-report.json。
-        withheld = not summary.text.strip()
-        suppressed: List[str] = []
+        records = [
+            QARecord(issue.code, issue.severity, issue.message, unit.stable_identity,
+                     unit.relative_path, issue.details, provenance)
+            for issue in summary.issues
+        ]
+        # An empty translation hides downstream errors from the report, but
+        # review still needs their exact codes to identify newly introduced debt.
+        downstream: List[QARecord] = []
 
-        def _emit(record: QARecord) -> None:
-            """要么进报告，要么只记下 code —— 两者互斥。"""
-            if withheld:
-                suppressed.append(record.code)
-            else:
-                records.append(record)
+        def error(code: str, message: str, details: dict) -> None:
+            downstream.append(QARecord(
+                code, "error", message, unit.stable_identity, unit.relative_path,
+                details, provenance,
+            ))
 
         placeholder_rule = self._placeholder_rule_for(unit.adapter_id)
-        source_placeholders = Counter(placeholder_rule.extract(unit.source_text))
-        target_placeholders = Counter(placeholder_rule.extract(summary.text))
-        if source_placeholders != target_placeholders:
-            _emit(
-                QARecord(
-                    "placeholder_mismatch",
-                    "error",
-                    "placeholder multiset differs from source",
-                    unit.stable_identity,
-                    unit.relative_path,
-                    {
-                        "source": list(source_placeholders.elements()),
-                        "target": list(target_placeholders.elements()),
-                    },
-                    provenance,
-                )
+        source = Counter(placeholder_rule.extract(unit.source_text))
+        target = Counter(placeholder_rule.extract(summary.text))
+        if source != target:
+            error(
+                "placeholder_mismatch", "placeholder multiset differs from source",
+                {"source": list(source.elements()), "target": list(target.elements())},
             )
-        # 与翻译阶段用同一套判据。纯占位符条目本来就不该被翻译，
-        # 模型原样返回是正确行为；一律判 untranslated 会把它变成
-        # 零容忍的 new_error，且无任何出口。
+        # An unchanged string composed only of placeholders is valid.
         if (
             placeholder_rule.is_translatable(unit.source_text)
             and summary.text.strip() == unit.source_text.strip()
         ):
-            _emit(
-                QARecord(
-                    "untranslated",
-                    "error",
-                    "translation is identical to source text",
-                    unit.stable_identity,
-                    unit.relative_path,
-                    {},
-                    provenance,
-                )
-            )
+            error("untranslated", "translation is identical to source text", {})
         if "\x00" in summary.text:
-            _emit(
-                QARecord(
-                    "invalid_control_character",
-                    "error",
-                    "translation contains a NUL character",
-                    unit.stable_identity,
-                    unit.relative_path,
-                    {},
-                    provenance,
-                )
-            )
-        # 这里也要查一遍残留 token 变体：TM 命中与 ParaTranz 回流的译文
-        # 不经过 BatchOrchestrator，构建阶段是它们唯一的关口。
+            error("invalid_control_character", "translation contains a NUL character", {})
         residue = placeholder_rule.find_token_residue(summary.text)
         if residue:
-            _emit(
-                QARecord(
-                    "placeholder_variant_residue",
-                    "error",
-                    "placeholder token survived restore in a variant form",
-                    unit.stable_identity,
-                    unit.relative_path,
-                    {"fragments": list(residue)},
-                    provenance,
-                )
+            error(
+                "placeholder_variant_residue",
+                "placeholder token survived restore in a variant form",
+                {"fragments": list(residue)},
             )
-        for record in self._glossary_issues(unit, summary.text, provenance):
-            _emit(record)
-        return UnitInspection(summary.text, tuple(records), tuple(dict.fromkeys(suppressed)))
+        downstream.extend(self._glossary_issues(unit, summary.text, provenance))
+        if not summary.text.strip():
+            suppressed = tuple(dict.fromkeys(record.code for record in downstream))
+            return UnitInspection(summary.text, tuple(records), suppressed)
+        return UnitInspection(summary.text, tuple(records + downstream))
 
     def build(
         self,
@@ -284,21 +214,22 @@ class LocalBuildPipeline:
         for resource in resources:
             translated = []
             for unit in resource.units:
-                if unit.stable_identity in filtered:
+                identity = unit.stable_identity
+                if identity in filtered:
                     # **原样**放回，不套 `unit.translation or ""`。
                     # Adapter 用 translation is None（paradox）或源文所在字段
                     # （gettext keyed_source 的 msgstr）表达"这条没有译文"；
                     # 把它压成空串再交给 render，就从"跳过"变成了"清空"。
                     translated.append(unit)
                     continue
-                value = translations.get(unit.stable_identity, unit.translation or "")
+                value = translations.get(identity, unit.translation or "")
                 # 这条译文是谁产出的。machine = 本次运行自己生成，零容忍；
                 # 其余都是搬运过来的存量内容，按存量债基线棘轮处理。
-                prov = (unit_provenance or {}).get(unit.stable_identity, "unknown")
+                prov = (unit_provenance or {}).get(identity, "unknown")
                 inspection = self.inspect_unit(unit, value, prov)
                 records.extend(inspection.records)
                 if inspection.suppressed_codes:
-                    suppressed[unit.stable_identity] = list(inspection.suppressed_codes)
+                    suppressed[identity] = list(inspection.suppressed_codes)
                 translated.append(replace(unit, translation=inspection.text))
             prepared.append((resource, tuple(translated)))
         records.extend(self._consistency_issues(prepared, exclude=filtered))
@@ -400,7 +331,7 @@ class LocalBuildPipeline:
         self, unit: TranslationUnit, translation: str, provenance: str = "unknown"
     ) -> Sequence[QARecord]:
         issues = []
-        for term in self.glossary_terms:
+        for term in self._glossary_index.candidates(self.glossary_terms, unit.source_text):
             # 判据由 GlossaryTerm 自己持有 —— 入库分类器用的是同一个方法。
             # 两处漂移会制造「入库判干净、构建判违规」这种最坏组合：坏账被洗成
             # 可命中，模型没有重译机会，只能整包阻断。

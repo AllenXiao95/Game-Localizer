@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple
 
@@ -82,18 +83,19 @@ class FilterRule:
         return True
 
 
+def _check_ids(rules, kind: str) -> None:
+    counts = Counter(rule.id for rule in rules)
+    duplicates = sorted(key for key, n in counts.items() if n > 1)
+    if duplicates:
+        raise RuleDefinitionError(f"duplicate {kind} rule ids: {', '.join(duplicates)}")
+
+
 class FilterRuleSet:
     """多条 FilterRule 的析取。命中时返回是哪一条命中的，便于解释。"""
 
     def __init__(self, rules: Sequence[FilterRule] = ()) -> None:
         self.rules: Tuple[FilterRule, ...] = tuple(rules)
-        duplicates = {
-            rule.id for rule in self.rules if [r.id for r in self.rules].count(rule.id) > 1
-        }
-        if duplicates:
-            raise RuleDefinitionError(
-                f"duplicate filter rule ids: {', '.join(sorted(duplicates))}"
-            )
+        _check_ids(self.rules, "filter")
 
     def __bool__(self) -> bool:
         return bool(self.rules)
@@ -174,15 +176,7 @@ _MIN_GROWTH_HEADROOM = 4096
 class NormalizationRuleSet:
     def __init__(self, rules: Sequence[NormalizationRule] = ()) -> None:
         self.rules: Tuple[NormalizationRule, ...] = tuple(rules)
-        duplicates = {
-            rule.id
-            for rule in self.rules
-            if [r.id for r in self.rules].count(rule.id) > 1
-        }
-        if duplicates:
-            raise RuleDefinitionError(
-                f"duplicate normalization rule ids: {', '.join(sorted(duplicates))}"
-            )
+        _check_ids(self.rules, "normalization")
 
     def __bool__(self) -> bool:
         return bool(self.rules)

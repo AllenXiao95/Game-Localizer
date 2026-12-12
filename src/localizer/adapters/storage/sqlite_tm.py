@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
 from hashlib import sha256
+from operator import attrgetter, itemgetter
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Iterator, Mapping, Optional, Sequence, Tuple
 
@@ -73,42 +74,95 @@ class TMEntry:
     human_authored: bool = False
 
 
+def retirement_candidates(resources: Iterable) -> list[TMEntry]:
+    """Project scanned units onto the same coordinate shape for CLI and Web retirement."""
+    return [
+        TMEntry(
+            stable_identity=unit.stable_identity,
+            project_id=unit.project_id,
+            adapter_id=unit.adapter_id,
+            relative_path=unit.relative_path,
+            logical_key=unit.logical_key,
+            source_text=unit.source_text,
+            source_fingerprint=unit.source_fingerprint,
+            translation=unit.translation or "",
+            origin="machine",
+            review_state="unreviewed",
+            match_scope="coordinate",
+        )
+        for resource in resources
+        for unit in resource.units
+    ]
+
+
+# Select columns by name: v1 databases added human_authored after the timestamps.
+# Only the two flags need conversion between Python and SQLite.
+_ENTRY_FIELDS = tuple(field.name for field in fields(TMEntry))
+_VALUE_FIELDS = tuple(name for name in _ENTRY_FIELDS if name not in {"is_formal", "human_authored"})
+_ENTRY_VALUES = attrgetter(*_VALUE_FIELDS)
+_ROW_VALUES = itemgetter(*_VALUE_FIELDS)
+_ARCHIVE_VALUES = itemgetter(*_ENTRY_FIELDS)
+_COORDINATE = {"stable_identity", "project_id", "adapter_id", "relative_path", "logical_key"}
+
+
+def _insert_sql(table: str, *timestamps: str) -> str:
+    columns = (*_ENTRY_FIELDS, *timestamps)
+    return f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})"
+
+
+def _assignments(*columns: str) -> str:
+    return ", ".join(f"{name}=excluded.{name}" for name in columns)
+
+
+_INSERT = _insert_sql("tm_entries", "created_at", "updated_at")
+_MUTABLE = [name for name in _ENTRY_FIELDS if name not in _COORDINATE]
+_ARCHIVABLE = [name for name in _ENTRY_FIELDS if name not in {"stable_identity", "source_fingerprint"}]
+_ARCHIVE_SQL = f"""{_insert_sql("tm_source_history", "archived_at")}
+    ON CONFLICT(stable_identity, source_fingerprint) DO UPDATE SET
+        {_assignments(*_ARCHIVABLE, "archived_at")}"""
+
+
+# Keep the predicates identical in both the query and partial indexes. Only
+# current rows need the formal guard: the history table stores retired formals.
+_REVIEWED = """quality_state = 'passed' AND translation != ''
+               AND review_state IN ('checked', 'reviewed', 'locked')"""
+_RANK = "CASE review_state WHEN 'locked' THEN 3 WHEN 'reviewed' THEN 2 ELSE 1 END"
+
+
+def _reviewed_sql(table: str, timestamp: str, guard: str = "") -> str:
+    # With the same project + fingerprint, all translations agree iff the
+    # first and last values agree. Seek both ends within one SQLite statement.
+    # On agreement the usual review rank, then timestamp, chooses the winner.
+    source = f"""FROM {table} WHERE project_id = ?1 AND source_fingerprint = ?2
+                 AND {_REVIEWED} {guard}"""
+    return f"""SELECT *, (SELECT translation {source}
+                          ORDER BY translation DESC LIMIT 1) AS last_translation
+               {source}
+               ORDER BY translation, {_RANK} DESC, {timestamp} DESC LIMIT 1"""
+
+
+_CURRENT_REVIEWED = _reviewed_sql("tm_entries", "updated_at", "AND is_formal = 1")
+_HISTORY_REVIEWED = _reviewed_sql("tm_source_history", "archived_at")
+
+
 class SQLiteTranslationMemory:
     BUSY_TIMEOUT_MS = 15000
 
     # 唯一一条带闸门的写入 SQL。`upsert`、`upsert_many`、`apply_human_review`
     # 全部走它 —— 那两条 WHERE 是全仓「机器译文永不静默覆盖人工结果」的物理
     # 执行点，任何绕过它的写入路径都等于把这条不变量拆掉。
-    _UPSERT_SQL = """
-                INSERT INTO tm_entries (
-                    stable_identity, project_id, adapter_id, relative_path, logical_key,
-                    source_text, source_fingerprint, translation, origin, review_state,
-                    match_scope, classification, stage, run_id, model, prompt_hash,
-                    rules_revision, glossary_revision, quality_state, is_formal, human_authored,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(stable_identity) DO UPDATE SET
-                    source_text=excluded.source_text,
-                    source_fingerprint=excluded.source_fingerprint,
-                    translation=excluded.translation,
-                    origin=excluded.origin,
-                    review_state=excluded.review_state,
-                    match_scope=excluded.match_scope,
-                    classification=excluded.classification,
-                    stage=excluded.stage,
-                    run_id=excluded.run_id,
-                    model=excluded.model,
-                    prompt_hash=excluded.prompt_hash,
-                    rules_revision=excluded.rules_revision,
-                    glossary_revision=excluded.glossary_revision,
-                    quality_state=excluded.quality_state,
-                    is_formal=excluded.is_formal,
-                    human_authored=excluded.human_authored,
-                    updated_at=excluded.updated_at
-                WHERE (tm_entries.is_formal = 0 OR excluded.is_formal = 1)
-                  AND NOT (excluded.origin = 'machine'
-                           AND tm_entries.human_authored = 1)
-                """
+    _UPSERT_SQL = f"""{_INSERT}
+        ON CONFLICT(stable_identity) DO UPDATE SET
+            {_assignments(*_MUTABLE, "updated_at")}
+        WHERE (tm_entries.is_formal = 0 OR excluded.is_formal = 1)
+          AND NOT (excluded.origin = 'machine' AND tm_entries.human_authored = 1)
+    """
+    _SHADOW_SQL = f"""{_INSERT}
+        ON CONFLICT(stable_identity) DO UPDATE SET
+            {_assignments("source_text", "source_fingerprint", "translation", "review_state",
+                          "classification", "quality_state", "updated_at")}
+        WHERE tm_entries.origin = 'legacy' AND tm_entries.is_formal = 0
+    """
 
     def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self.path = Path(path).resolve()
@@ -183,7 +237,7 @@ class SQLiteTranslationMemory:
                 self._archive_replaced_formal(connection, entry, now)
             connection.executemany(
                 self._UPSERT_SQL,
-                [self._values(entry, now) for entry in entries],
+                (self._values(entry, now) for entry in entries),
             )
         # 读回比对：ON CONFLICT 的 WHERE 不成立时是静默 no-op，
         # 没有任何 rowcount 或异常能告诉调用方这件事。
@@ -296,7 +350,7 @@ class SQLiteTranslationMemory:
             for entry in writable:
                 self._archive_replaced_formal(connection, entry, now)
             connection.executemany(
-                self._UPSERT_SQL, [self._values(entry, now) for entry in writable]
+                self._UPSERT_SQL, (self._values(entry, now) for entry in writable)
             )
             # rows_for() chunks at 500 variables.  A project-wide artifact
             # attestation can legitimately contain tens of thousands of rows;
@@ -525,25 +579,7 @@ class SQLiteTranslationMemory:
         now = datetime.now(timezone.utc).isoformat()
         with self.transaction() as connection:
             connection.executemany(
-                """
-                INSERT INTO tm_entries (
-                    stable_identity, project_id, adapter_id, relative_path, logical_key,
-                    source_text, source_fingerprint, translation, origin, review_state,
-                    match_scope, classification, stage, run_id, model, prompt_hash,
-                    rules_revision, glossary_revision, quality_state, is_formal, human_authored,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(stable_identity) DO UPDATE SET
-                    source_text=excluded.source_text,
-                    source_fingerprint=excluded.source_fingerprint,
-                    translation=excluded.translation,
-                    review_state=excluded.review_state,
-                    classification=excluded.classification,
-                    quality_state=excluded.quality_state,
-                    updated_at=excluded.updated_at
-                WHERE tm_entries.origin = 'legacy' AND tm_entries.is_formal = 0
-                """,
-                [self._values(entry, now) for entry in entries],
+                self._SHADOW_SQL, (self._values(entry, now) for entry in entries)
             )
 
     def replace_legacy_shadow(
@@ -579,25 +615,7 @@ class SQLiteTranslationMemory:
                 (project_id,),
             )
             connection.executemany(
-                """
-                INSERT INTO tm_entries (
-                    stable_identity, project_id, adapter_id, relative_path, logical_key,
-                    source_text, source_fingerprint, translation, origin, review_state,
-                    match_scope, classification, stage, run_id, model, prompt_hash,
-                    rules_revision, glossary_revision, quality_state, is_formal, human_authored,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(stable_identity) DO UPDATE SET
-                    source_text=excluded.source_text,
-                    source_fingerprint=excluded.source_fingerprint,
-                    translation=excluded.translation,
-                    review_state=excluded.review_state,
-                    classification=excluded.classification,
-                    quality_state=excluded.quality_state,
-                    updated_at=excluded.updated_at
-                WHERE tm_entries.origin = 'legacy' AND tm_entries.is_formal = 0
-                """,
-                [self._values(entry, now) for entry in entries],
+                self._SHADOW_SQL, (self._values(entry, now) for entry in entries)
             )
 
     def lookup(
@@ -636,38 +654,19 @@ class SQLiteTranslationMemory:
     def lookup_reviewed_source(
         self, project_id: str, source_fingerprint: str
     ) -> Optional[TMEntry]:
-        rows = list(
-            self.connection.execute(
-                """SELECT * FROM tm_entries
-                   WHERE project_id = ? AND source_fingerprint = ?
-                     AND is_formal = 1 AND quality_state = 'passed'
-                     AND translation != ''
-                     AND review_state IN ('checked', 'reviewed', 'locked')
-                   ORDER BY CASE review_state
-                        WHEN 'locked' THEN 3 WHEN 'reviewed' THEN 2 ELSE 1 END DESC,
-                        updated_at DESC""",
-                (project_id, source_fingerprint),
-            ).fetchall()
-        )
+        key = project_id, source_fingerprint
+        current = self.connection.execute(_CURRENT_REVIEWED, key).fetchone()
+        if current is not None and current["translation"] != current["last_translation"]:
+            return None
         if self._history_table_exists():
-            rows.extend(
-                self.connection.execute(
-                    """SELECT * FROM tm_source_history
-                       WHERE project_id = ? AND source_fingerprint = ?
-                         AND quality_state = 'passed' AND translation != ''
-                         AND review_state IN ('checked', 'reviewed', 'locked')
-                       ORDER BY CASE review_state
-                            WHEN 'locked' THEN 3 WHEN 'reviewed' THEN 2 ELSE 1 END DESC,
-                            archived_at DESC""",
-                    (project_id, source_fingerprint),
-                ).fetchall()
-            )
-        if not rows:
-            return None
-        translations = {row["translation"] for row in rows}
-        if len(translations) != 1:
-            return None
-        return self._from_row(rows[0])
+            history = self.connection.execute(_HISTORY_REVIEWED, key).fetchone()
+            if history is not None:
+                # Current rows outrank even locked history, but every eligible
+                # translation in both tables must still agree.
+                current = current or history
+                if not (current["translation"] == history["translation"] == history["last_translation"]):
+                    return None
+        return self._from_row(current) if current is not None else None
 
     def lookup_legacy_coordinate(
         self,
@@ -865,20 +864,19 @@ class SQLiteTranslationMemory:
                 "没有任何影子同步记录：切换前必须先完成旧 TM 到影子 SQLite 的最终同步。"
             )
         target = str(Path(legacy_source).resolve())
-        if True:
-            row = next((r for r in rows if r["source_path"] == target), None)
-            if row is None:
-                known = ", ".join(sorted(r["source_path"] for r in rows))
-                raise AuthoritySwitchRefused(
-                    f"{target} 从未同步进影子库；已同步的源是：{known}"
-                )
-            current = sha256(Path(legacy_source).read_bytes()).hexdigest()
-            if current != row["source_hash"]:
-                raise AuthoritySwitchRefused(
-                    f"{target} 在最后一次影子同步之后又被写过"
-                    f"（记录 {row['source_hash'][:12]}，当前 {current[:12]}）。"
-                    f"必须冻结旧入口写入并重新同步后才能切换。"
-                )
+        row = next((r for r in rows if r["source_path"] == target), None)
+        if row is None:
+            known = ", ".join(sorted(r["source_path"] for r in rows))
+            raise AuthoritySwitchRefused(
+                f"{target} 从未同步进影子库；已同步的源是：{known}"
+            )
+        current = sha256(Path(legacy_source).read_bytes()).hexdigest()
+        if current != row["source_hash"]:
+            raise AuthoritySwitchRefused(
+                f"{target} 在最后一次影子同步之后又被写过"
+                f"（记录 {row['source_hash'][:12]}，当前 {current[:12]}）。"
+                f"必须冻结旧入口写入并重新同步后才能切换。"
+            )
         # 数量核对。原判据是 `expected and legacy_rows == 0` —— 只能检出
         # 「表被整个清空」这一种退化，检不出任何比例的丢失（10000 → 5 照样
         # 放行），而且 `expected == 0` 时整条短路掉。还漏了 project_id 过滤，
@@ -933,14 +931,12 @@ class SQLiteTranslationMemory:
         项目、也不绑任何时刻，「拿另一个项目的基线」和「拿三个月前那份」都能过。
         它们挡不住蓄意伪造 —— 那不是这个闸门的目标；它们挡的是**拿错文件**。
         """
-        import json as _json
-
         target = Path(path).resolve(strict=True)
         if not target.is_file():
             raise AuthoritySwitchRefused(f"{kind} 证据必须是文件：{target}")
         raw = target.read_bytes()
         try:
-            payload = _json.loads(raw.decode("utf-8"))
+            payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
             raise AuthoritySwitchRefused(
                 f"{kind} 证据必须是 JSON 报告：{target}（{exc}）"
@@ -1041,71 +1037,10 @@ class SQLiteTranslationMemory:
     def _archive_formal_row(
         connection: sqlite3.Connection, row: sqlite3.Row, archived_at: str
     ) -> None:
-        connection.execute(
-            """INSERT INTO tm_source_history (
-                    stable_identity, project_id, adapter_id, relative_path, logical_key,
-                    source_text, source_fingerprint, translation, origin, review_state,
-                    match_scope, classification, stage, run_id, model, prompt_hash,
-                    rules_revision, glossary_revision, quality_state, is_formal,
-                    human_authored, archived_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(stable_identity, source_fingerprint) DO UPDATE SET
-                    project_id=excluded.project_id,
-                    adapter_id=excluded.adapter_id,
-                    relative_path=excluded.relative_path,
-                    logical_key=excluded.logical_key,
-                    source_text=excluded.source_text,
-                    translation=excluded.translation,
-                    origin=excluded.origin,
-                    review_state=excluded.review_state,
-                    match_scope=excluded.match_scope,
-                    classification=excluded.classification,
-                    stage=excluded.stage,
-                    run_id=excluded.run_id,
-                    model=excluded.model,
-                    prompt_hash=excluded.prompt_hash,
-                    rules_revision=excluded.rules_revision,
-                    glossary_revision=excluded.glossary_revision,
-                    quality_state=excluded.quality_state,
-                    is_formal=excluded.is_formal,
-                    human_authored=excluded.human_authored,
-                    archived_at=excluded.archived_at""",
-            (
-                row["stable_identity"],
-                row["project_id"],
-                row["adapter_id"],
-                row["relative_path"],
-                row["logical_key"],
-                row["source_text"],
-                row["source_fingerprint"],
-                row["translation"],
-                row["origin"],
-                row["review_state"],
-                row["match_scope"],
-                row["classification"],
-                row["stage"],
-                row["run_id"],
-                row["model"],
-                row["prompt_hash"],
-                row["rules_revision"],
-                row["glossary_revision"],
-                row["quality_state"],
-                row["is_formal"],
-                row["human_authored"],
-                archived_at,
-            ),
-        )
+        connection.execute(_ARCHIVE_SQL, (*_ARCHIVE_VALUES(row), archived_at))
 
     def _initialize(self) -> None:
-        with self.connection:
-            self.connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS metadata (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS tm_entries (
-                    stable_identity TEXT PRIMARY KEY,
+        entry_columns = """
                     project_id TEXT NOT NULL,
                     adapter_id TEXT NOT NULL,
                     relative_path TEXT NOT NULL,
@@ -1123,7 +1058,17 @@ class SQLiteTranslationMemory:
                     prompt_hash TEXT,
                     rules_revision TEXT,
                     glossary_revision TEXT,
-                    quality_state TEXT NOT NULL,
+                    quality_state TEXT NOT NULL"""
+        with self.connection:
+            self.connection.executescript(
+                f"""
+                CREATE TABLE IF NOT EXISTS metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tm_entries (
+                    stable_identity TEXT PRIMARY KEY,
+                    {entry_columns},
                     is_formal INTEGER NOT NULL DEFAULT 0,
                     human_authored INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
@@ -1134,24 +1079,7 @@ class SQLiteTranslationMemory:
                 CREATE INDEX IF NOT EXISTS idx_tm_run ON tm_entries(run_id, quality_state);
                 CREATE TABLE IF NOT EXISTS tm_source_history (
                     stable_identity TEXT NOT NULL,
-                    project_id TEXT NOT NULL,
-                    adapter_id TEXT NOT NULL,
-                    relative_path TEXT NOT NULL,
-                    logical_key TEXT NOT NULL,
-                    source_text TEXT NOT NULL,
-                    source_fingerprint TEXT NOT NULL,
-                    translation TEXT NOT NULL,
-                    origin TEXT NOT NULL,
-                    review_state TEXT NOT NULL,
-                    match_scope TEXT NOT NULL,
-                    classification TEXT NOT NULL,
-                    stage INTEGER,
-                    run_id TEXT,
-                    model TEXT,
-                    prompt_hash TEXT,
-                    rules_revision TEXT,
-                    glossary_revision TEXT,
-                    quality_state TEXT NOT NULL,
+                    {entry_columns},
                     is_formal INTEGER NOT NULL DEFAULT 1,
                     human_authored INTEGER NOT NULL DEFAULT 0,
                     archived_at TEXT NOT NULL,
@@ -1159,6 +1087,18 @@ class SQLiteTranslationMemory:
                 );
                 CREATE INDEX IF NOT EXISTS idx_tm_source_history
                     ON tm_source_history(project_id, source_fingerprint);
+                CREATE INDEX IF NOT EXISTS idx_tm_reviewed
+                    ON tm_entries(project_id, source_fingerprint, translation,
+                                  {_RANK} DESC, updated_at DESC)
+                    WHERE {_REVIEWED} AND is_formal = 1;
+                CREATE INDEX IF NOT EXISTS idx_tm_history_reviewed
+                    ON tm_source_history(project_id, source_fingerprint, translation,
+                                         {_RANK} DESC, archived_at DESC)
+                    WHERE {_REVIEWED};
+                CREATE INDEX IF NOT EXISTS idx_tm_legacy_coordinate
+                    ON tm_entries(adapter_id, project_id, source_fingerprint,
+                                  relative_path, logical_key, review_state, is_formal)
+                    WHERE origin = 'legacy';
                 CREATE TABLE IF NOT EXISTS legacy_sync (
                     source_path TEXT PRIMARY KEY,
                     source_hash TEXT NOT NULL,
@@ -1224,54 +1164,12 @@ class SQLiteTranslationMemory:
 
     @staticmethod
     def _values(entry: TMEntry, now: str) -> tuple:
-        return (
-            entry.stable_identity,
-            entry.project_id,
-            entry.adapter_id,
-            entry.relative_path,
-            entry.logical_key,
-            entry.source_text,
-            entry.source_fingerprint,
-            entry.translation,
-            entry.origin,
-            entry.review_state,
-            entry.match_scope,
-            entry.classification,
-            entry.stage,
-            entry.run_id,
-            entry.model,
-            entry.prompt_hash,
-            entry.rules_revision,
-            entry.glossary_revision,
-            entry.quality_state,
-            int(entry.is_formal),
-            int(entry.human_authored),
-            now,
-            now,
-        )
+        return (*_ENTRY_VALUES(entry), int(entry.is_formal), int(entry.human_authored), now, now)
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> TMEntry:
         return TMEntry(
-            stable_identity=row["stable_identity"],
-            project_id=row["project_id"],
-            adapter_id=row["adapter_id"],
-            relative_path=row["relative_path"],
-            logical_key=row["logical_key"],
-            source_text=row["source_text"],
-            source_fingerprint=row["source_fingerprint"],
-            translation=row["translation"],
-            origin=row["origin"],
-            review_state=row["review_state"],
-            match_scope=row["match_scope"],
-            classification=row["classification"],
-            stage=row["stage"],
-            run_id=row["run_id"],
-            model=row["model"],
-            prompt_hash=row["prompt_hash"],
-            rules_revision=row["rules_revision"],
-            glossary_revision=row["glossary_revision"],
-            quality_state=row["quality_state"],
+            *_ROW_VALUES(row),
             is_formal=bool(row["is_formal"]),
             human_authored=bool(row["human_authored"]),
         )
