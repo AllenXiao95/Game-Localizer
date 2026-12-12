@@ -1,14 +1,4 @@
-"""审查索引（sidecar）：把 QARecord 缺的源文、译文、分组成员补上。
-
-为什么是 sidecar 而不是给 `QARecord` 加字段：`debt_key` 是
-`sid::code::sha256(canonical_json(details))[:12]`，动 `details` 的形状会让
-**已登记的存量债基线 100% 失配**；而加顶层字段虽然不影响 debt_key，却会把
-每条记录都撑大（真机 2936 条），且 `qa-report.json` 是 `qa-accept-debt`、
-棘轮与外部脚本的契约面。索引与报告平行落盘，两边互不影响。
-
-它在构建期由 `LocalBuildPipeline.build()` 顺手写出 —— 那时 `prepared` 里
-源文、译文、分组全都在手，**零额外扫描成本**。
-"""
+"""Persist review context separately from QA details so existing debt keys remain stable."""
 from __future__ import annotations
 
 import unicodedata
@@ -85,16 +75,10 @@ class ReviewIndex:
         return bool(self.payload.get("mappings_empty", True))
 
     def group_for(self, group_id: str) -> Optional[Mapping[str, Any]]:
-        for group in self.same_source_groups:
-            if group.get("group_id") == group_id:
-                return group
-        return None
+        return next((g for g in self.same_source_groups if g.get("group_id") == group_id), None)
 
     def cluster_for(self, cluster_id: str) -> Optional[Mapping[str, Any]]:
-        for cluster in self.glossary_clusters:
-            if cluster.get("cluster_id") == cluster_id:
-                return cluster
-        return None
+        return next((c for c in self.glossary_clusters if c.get("cluster_id") == cluster_id), None)
 
 
 class ReviewIndexWriter:
@@ -118,96 +102,79 @@ class ReviewIndexWriter:
         raw = dict(raw_translations or {})
         causes = dict(root_causes or {})
         suppressed = dict(suppressed_codes or {})
-        # R12：被 FilterRule 跳过的词条不在翻译范围内。它们既不该出现在同源
-        # 多译分组里（那是无中生有的"另一种译法"），也不该进 source_buckets ——
-        # 桶是面板判断"这次编辑新造了一条分歧"的唯一判据，掺进跳过项会让
-        # 面板报出一条构建期永远不会出现的告警。
+        # R12: skip filtered coordinates in both group and consistency calculations.
+        # Keep every occurrence in the source counts, even if identities repeat.
         filtered = frozenset(filtered_identities)
-        all_units: List[TranslationUnit] = [
-            unit
-            for _resource, units in prepared
-            for unit in units
-            if unit.stable_identity not in filtered
-        ]
-        by_identity = {unit.stable_identity: unit for unit in all_units}
+        by_identity = {}
+        buckets = {}
+        first = None
+        unit_total = 0
+        for _, units in prepared:
+            for unit in units:
+                identity = unit.stable_identity
+                if identity in filtered:
+                    continue
+                if first is None:
+                    first = unit
+                unit_total += 1
+                by_identity[identity] = unit
+                bucket = buckets.setdefault(_digest(unit.source_text), {"n": 0, "t": {}})
+                bucket["n"] += 1
+                key = _digest(unit.translation or "")
+                bucket["t"][key] = bucket["t"].get(key, 0) + 1
 
-        codes: Dict[str, List[str]] = {}
+        codes = {}
+        qa_sample = {}
         for record in records:
             if record.stable_identity:
-                codes.setdefault(record.stable_identity, []).append(record.code)
+                codes.setdefault(record.stable_identity, set()).add(record.code)
+            if record.code == "same_source_inconsistency" and record.details:
+                qa_sample[record.details.get("source")] = record.stable_identity
 
         # 分组用 include_empty=True：空译文成员不在 QA 记录里，漏掉它们
         # 「一键统一」就只会统一一半，剩下的下一次运行被模型重译出第 N 种译法。
         groups = (group_by_source or _default_group_by_source)(
             prepared, include_empty=True, exclude=filtered
         )
-        divergent = {
-            source: variants
-            for source, variants in groups.items()
-            if len([text for text in variants if text]) > 1
-        }
-
-        qa_sample = {
-            record.details.get("source"): record.stable_identity
-            for record in records
-            if record.code == "same_source_inconsistency" and record.details
-        }
-
         same_source_groups = []
-        interesting: set = set()
-        for source, variants in sorted(divergent.items()):
-            members = []
-            for text, units in variants.items():
-                for unit in units:
-                    members.append(
-                        {
-                            "stable_identity": unit.stable_identity,
-                            "relative_path": unit.relative_path,
-                            "logical_key": unit.logical_key,
-                            "context": unit.context,
-                            "translation": text,
-                        }
-                    )
-                    interesting.add(unit.stable_identity)
-            members.sort(key=lambda item: (item["relative_path"], item["stable_identity"]))
-            non_empty = {text: units for text, units in variants.items() if text}
-            counts = {text: len(units) for text, units in non_empty.items()}
-            total = sum(counts.values())
-            majority = None
-            if counts:
-                best_text, best_count = max(counts.items(), key=lambda kv: kv[1])
-                if total and best_count / total >= 0.8 and len(counts) > 1:
-                    majority = {
-                        "translation": best_text,
-                        "count": best_count,
-                        "ratio": round(best_count / total, 4),
-                    }
-            normalized = {normalize_variant(text) for text in non_empty}
-            same_source_groups.append(
+        group_ids = {}
+        interesting = set(codes) | set(causes)
+        for source, variants in groups.items():
+            if len(variants) < 2:
+                continue
+            counts = {text: len(units) for text, units in variants.items() if text}
+            if len(counts) < 2:
+                continue
+            group_ids[source] = _digest(source)
+            members = [
                 {
-                    "group_id": _digest(source),
-                    "source": source,
-                    "members": members,
-                    "member_count": len(members),
-                    "variant_count": len(non_empty),
-                    "has_empty_members": any(not text for text in variants),
-                    "majority": majority,
-                    # 归一化之后坍缩成一个译法 —— 这类可以安全批量统一。
-                    "normalized_collapse": (
-                        next(iter(normalized)) if len(normalized) == 1 else None
-                    ),
-                    "qa_record_identity": qa_sample.get(source),
+                    "stable_identity": unit.stable_identity,
+                    "relative_path": unit.relative_path,
+                    "logical_key": unit.logical_key,
+                    "context": unit.context,
+                    "translation": text,
                 }
-            )
+                for text, units in variants.items() for unit in units
+            ]
+            members.sort(key=lambda item: (item["relative_path"], item["stable_identity"]))
+            interesting.update(member["stable_identity"] for member in members)
+            normalized = {normalize_variant(text) for text in counts}
+            same_source_groups.append({
+                "group_id": group_ids[source],
+                "source": source,
+                "members": members,
+                "member_count": len(members),
+                "variant_count": len(counts),
+                "has_empty_members": len(counts) != len(variants),
+                "majority": _majority(counts),
+                "normalized_collapse": next(iter(normalized)) if len(normalized) == 1 else None,
+                "qa_record_identity": qa_sample.get(source),
+            })
+        same_source_groups.sort(key=lambda group: group["source"])
 
         clusters = _glossary_clusters(records, glossary_terms)
         for cluster in clusters:
             interesting.update(cluster["violation_identities"])
-        interesting.update(codes)
-        # 本次翻译失败的坐标即使**没有**任何 QA 记录（例如源文件里原本就带着
-        # 一条历史译文，空译判据不命中）也必须出现在索引里，否则根因无处可挂。
-        interesting.update(causes)
-
         units_payload = {}
         for identity in sorted(interesting):
             unit = by_identity.get(identity)
@@ -224,15 +191,10 @@ class ReviewIndexWriter:
                 # 未经 rules.yaml mappings 改写的入库文本。mappings 为空时二者相同。
                 "raw_translation": raw.get(identity, unit.translation or ""),
                 "provenance": provenance.get(identity, "unknown"),
-                "codes": sorted(set(codes.get(identity, ()))),
-                "source_group": _digest(unit.source_text)
-                if unit.source_text in divergent
-                else None,
+                "codes": sorted(codes.get(identity, ())),
+                "source_group": group_ids.get(unit.source_text),
             }
-            # R03：空译文短路之后，`codes` 里只剩 `empty_translation`。
-            # 「为什么是空的」与「短路掉了哪些判据」在这里补上 —— 放边车
-            # 而不是 QARecord.details，因为 details 参与 debt_key。
-            # 两个字段都可选，schema 保持 v1（老索引缺字段，消费方须容忍）。
+            # R03: retain suppressed errors on empty translations for subsequent rechecks.
             cause = causes.get(identity)
             if cause:
                 units_payload[identity]["root_cause"] = dict(cause)
@@ -240,17 +202,6 @@ class ReviewIndexWriter:
             if skipped:
                 units_payload[identity]["suppressed_codes"] = list(skipped)
 
-        # 桶覆盖**全量**单元（不只是进 units 的那些）：它是「你这次手工编辑
-        # 刚刚新造出一条同源分歧」的唯一判据，只存哈希与计数，不存文本。
-        buckets: Dict[str, Dict[str, Any]] = {}
-        for unit in all_units:
-            bucket = buckets.setdefault(_digest(unit.source_text), {"n": 0, "t": {}})
-            bucket["n"] += 1
-            key = _digest(unit.translation or "")
-            bucket["t"][key] = bucket["t"].get(key, 0) + 1
-
-        # 语言对是项目级常量，但重建 TranslationUnit 时必需（它拒绝空 locale）。
-        first = all_units[0] if all_units else None
         payload: Dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -260,7 +211,7 @@ class ReviewIndexWriter:
             "same_source_groups": same_source_groups,
             "glossary_clusters": clusters,
             "source_buckets": buckets,
-            "unit_total": len(all_units),
+            "unit_total": unit_total,
         }
         payload.update(dict(context or {}))
         return payload
@@ -277,6 +228,15 @@ class ReviewIndexWriter:
         destination = Path(reports_root).resolve() / INDEX_FILENAME
         destination.parent.mkdir(parents=True, exist_ok=True)
         return AtomicIO.write_json(destination, payload)
+
+
+def _majority(counts):
+    # The persisted 80% threshold differs from Review's user-invoked plurality sync.
+    best = max(counts, key=counts.get)
+    total = sum(counts.values())
+    if total and counts[best] / total >= 0.8:
+        return {"translation": best, "count": counts[best], "ratio": round(counts[best] / total, 4)}
+    return None
 
 
 def _default_group_by_source(prepared, *, include_empty: bool, exclude=frozenset()):
@@ -319,19 +279,19 @@ def _glossary_clusters(
                 "provenance": term.provenance if term else "unknown",
                 # human + reviewed 的术语受 G01 绝对保护，改它要走 destructive 路径。
                 "protected": bool(term.human_reviewed) if term else False,
-                "violation_identities": [],
+                "violation_identities": set(),
                 "files": set(),
             }
             clusters[key] = cluster
         if record.stable_identity:
-            cluster["violation_identities"].append(record.stable_identity)
+            cluster["violation_identities"].add(record.stable_identity)
         if record.relative_path:
             cluster["files"].add(record.relative_path)
 
     result = []
     for cluster in clusters.values():
         files = cluster.pop("files")
-        cluster["violation_identities"] = sorted(set(cluster["violation_identities"]))
+        cluster["violation_identities"] = sorted(cluster["violation_identities"])
         cluster["violation_count"] = len(cluster["violation_identities"])
         cluster["file_count"] = len(files)
         cluster["files"] = sorted(files)

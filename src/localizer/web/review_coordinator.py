@@ -1,23 +1,7 @@
-"""Review coordination and current-state projection at the local Dashboard boundary.
+"""Dashboard mutations share a lock with task admission and TM maintenance.
 
-The legacy :class:`ReviewService` owns the baseline validation/business semantics.
-This module adds five production-boundary guarantees that need current Review/TM
-state without broadening TM identity or QA semantics:
-
-1. every Dashboard Review mutation shares the same maintenance RLock as task
-   submission / TM maintenance, so ``check -> TM -> decision log`` cannot be
-   interleaved by another Dashboard write;
-2. newly appended TM-mutation decisions carry a complete ``after`` row snapshot;
-3. same-source ``unify`` fails closed before overwriting an existing divergent
-   Review-owned human finalization;
-4. same-source Review reads expose current TM rows for operator preview without
-   making preview state part of mutation semantics;
-5. an explicitly acknowledged contextual variant is remembered by exact
-   ``group_id + member set`` and suppressed only from unresolved Review work.
-
-It deliberately does not add a second audit store, exception table, context matcher,
-or workflow/state-machine layer. Raw QA/ReviewIndex evidence stays immutable; the
-append-only Review decision log remains the authority for the acknowledgement.
+ReviewIndex remains immutable. The log records TM after-images and exact group
+acknowledgements, while reads project current TM values onto visible members.
 """
 from __future__ import annotations
 
@@ -26,20 +10,16 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from localizer.adapters.storage.sqlite_tm import (
-    HUMAN_REVIEW_FIELDS,
-    SQLiteTranslationMemory,
-    TMGuardError,
-)
+from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMGuardError
+from localizer.application.review_index import ReviewIndex
 from localizer.application.review_log import (
     LogRevisionMismatch,
     ReviewDecisionEvent,
     ReviewDecisionLog,
+    _TM_MUTATION_ACTIONS,
 )
 
-from .review import MAX_DECISION_ITEMS, ReviewConflict, ReviewService
-
-_TM_MUTATION_ACTIONS = {"commit", "unify", "accept_debt", "retire", "revert"}
+from .review import MAX_DECISION_ITEMS, ReviewConflict, ReviewService, _matches_intended_human_write
 
 
 class SnapshottingReviewDecisionLog(ReviewDecisionLog):
@@ -55,32 +35,21 @@ class SnapshottingReviewDecisionLog(ReviewDecisionLog):
         *,
         expected_revision: Optional[str] = None,
     ) -> str:
-        candidates = [
-            event
-            for event in events
+        pending = [
+            i for i, event in enumerate(events)
             if event.action in _TM_MUTATION_ACTIONS and event.targets and not event.after
         ]
-        if not candidates:
+        if not pending:
             return super().append(events, expected_revision=expected_revision)
 
-        identities = list(
-            dict.fromkeys(target for event in candidates for target in event.targets)
-        )
+        identities = dict.fromkeys(target for i in pending for target in events[i].targets)
         with SQLiteTranslationMemory(self.tm_database, read_only=True) as tm:
-            rows = tm.rows_for(identities)
-
-        candidate_ids = {id(event) for event in candidates}
-        enriched = []
-        for event in events:
-            if id(event) not in candidate_ids:
-                enriched.append(event)
-                continue
-            enriched.append(
-                replace(
-                    event,
-                    after={target: rows.get(target) for target in event.targets},
-                )
-            )
+            rows = tm.rows_for(list(identities))
+        enriched = list(events)
+        for i in pending:
+            event = events[i]
+            after = {target: rows.get(target) for target in event.targets}
+            enriched[i] = replace(event, after=after)
         return super().append(enriched, expected_revision=expected_revision)
 
 
@@ -105,17 +74,7 @@ class CoordinatedReviewService(ReviewService):
         base = super()._log()
         return SnapshottingReviewDecisionLog(base.path, self.config.tm.database)
 
-    @staticmethod
-    def _matches_intended_human_write(row, translation: str) -> bool:
-        if row is None or row.get("translation") != translation:
-            return False
-        for field, expected in HUMAN_REVIEW_FIELDS.items():
-            actual = row.get(field)
-            if isinstance(expected, bool):
-                actual = bool(actual)
-            if actual != expected:
-                return False
-        return True
+    _capture_after = True
 
     @staticmethod
     def _group_signature(group):
@@ -129,12 +88,7 @@ class CoordinatedReviewService(ReviewService):
         )
 
     def _intentional_variant_signatures(self):
-        """Return durable acknowledgements from the existing append-only log.
-
-        The event's run_id is intentionally ignored here: persistence across run IDs
-        is the feature. Exact membership is the safety boundary, so a newly appearing
-        coordinate makes the current signature different and the group reappears.
-        """
+        """A new coordinate invalidates an acknowledgement, a new run ID does not."""
         return {
             (
                 str(event.details.get("group_id") or ""),
@@ -152,7 +106,9 @@ class CoordinatedReviewService(ReviewService):
 
     def _visible_groups(self, groups):
         acknowledged = self._intentional_variant_signatures()
-        visible = [g for g in groups if self._group_signature(g) not in acknowledged]
+        visible = groups
+        if acknowledged:
+            visible = [g for g in groups if self._group_signature(g) not in acknowledged]
         return visible, {
             "same_source_diagnostic_groups": len(groups),
             "intentional_variant_groups": len(groups) - len(visible),
@@ -202,78 +158,40 @@ class CoordinatedReviewService(ReviewService):
         }
 
     def commit(self, run_id: str, edits: Mapping[str, str], **kwargs):
-        """Serialize Review writes and keep same-source convenience actions conservative.
-
-        Under the shared lock, a local Dashboard writer cannot change the Review log
-        revision between TM write and log append. If a non-coordinated/external writer
-        still causes ``LogRevisionMismatch``, compensation only touches coordinates
-        that (a) differ from their captured before-image and (b) still exactly match
-        this commit's intended fixed human-write shape. Anything else fails closed.
-
-        ``unify`` has one additional KISS guard: if any target already contains a
-        different local ``human + reviewed + formal`` value, reject the whole unify
-        before writing anything. There is deliberately no override flag in this slice.
-        """
+        """Keep preflight, TM updates, journal append and conflict recovery serialized."""
         with self._mutation_lock:
-            with SQLiteTranslationMemory(self.config.tm.database) as tm:
-                before = tm.rows_for(list(edits))
-
             if kwargs.get("action") == "unify":
-                divergent = [
-                    identity
-                    for identity, translation in edits.items()
-                    if (row := before.get(identity)) is not None
-                    and row.get("origin") == "human"
-                    and row.get("review_state") == "reviewed"
-                    and bool(row.get("is_formal"))
-                    and row.get("translation") != translation
-                ]
-                if divergent:
-                    labels = []
-                    for identity in divergent[:10]:
-                        row = before[identity]
-                        path = str(row.get("relative_path") or "")
-                        key = str(row.get("logical_key") or identity)
-                        labels.append(f"{path}:{key}" if path else key)
-                    more = "" if len(divergent) <= 10 else f" 等 {len(divergent)} 条"
-                    raise ReviewConflict(
-                        "同源统一会覆盖已有且译文不同的人工定稿；已拒绝整个操作。"
-                        "请逐条确认或保留该语境译法："
-                        + ", ".join(labels)
-                        + more
-                    )
-
-            try:
-                return super().commit(run_id, edits, **kwargs)
-            except LogRevisionMismatch:
+                # Keep the original conflict precedence; the store rechecks after locking.
                 with SQLiteTranslationMemory(self.config.tm.database) as tm:
-                    current = tm.rows_for(list(edits))
-                    snapshots = []
-                    unsafe = []
-                    for identity, translation in edits.items():
-                        old = before.get(identity)
-                        now = current.get(identity)
-                        if now == old:
-                            continue
-                        if not self._matches_intended_human_write(now, translation):
-                            unsafe.append(identity)
-                            continue
-                        snapshots.append({"stable_identity": identity, "row": old})
-                    if unsafe:
-                        raise ReviewConflict(
-                            "Review 日志并发冲突后检测到坐标已不是本次写入状态；"
-                            "拒绝自动补偿以免覆盖外部更新："
-                            + ", ".join(unsafe[:10])
-                        )
-                    try:
-                        if snapshots:
-                            tm.restore_rows(snapshots)
-                    except TMGuardError as exc:
-                        raise ReviewConflict(
-                            "Review 日志并发冲突后 TM 补偿失败；停止继续写入并人工核对："
-                            + str(exc)
-                        ) from exc
-                raise
+                    self._guard_unify(edits, tm.rows_for(list(edits)))
+            return super().commit(run_id, edits, **kwargs)
+
+    @staticmethod
+    def _guard_unify(edits, before):
+        """One conflicting local human finalization vetoes the entire operation."""
+        divergent = [
+            identity
+            for identity, translation in edits.items()
+            if (row := before.get(identity)) is not None
+            and row.get("origin") == "human"
+            and row.get("review_state") == "reviewed"
+            and bool(row.get("is_formal"))
+            and row.get("translation") != translation
+        ]
+        if divergent:
+            labels = []
+            for identity in divergent[:10]:
+                row = before[identity]
+                path = str(row.get("relative_path") or "")
+                key = str(row.get("logical_key") or identity)
+                labels.append(f"{path}:{key}" if path else key)
+            more = "" if len(divergent) <= 10 else f" 等 {len(divergent)} 条"
+            raise ReviewConflict(
+                "同源统一会覆盖已有且译文不同的人工定稿；已拒绝整个操作。"
+                "请逐条确认或保留该语境译法："
+                + ", ".join(labels)
+                + more
+            )
 
     def unify_majorities(self, run_id: str, **kwargs):
         with self._mutation_lock:
@@ -298,33 +216,34 @@ class CoordinatedReviewService(ReviewService):
 
             index = self.index(run_id)
             actor = self._actor()
+            # Preserve custom group filters. Batch the stock first-match lookup only.
+            lookup = index.group_for
+            if type(index) is ReviewIndex and len(items) > 1:
+                groups = {}
+                for group in index.same_source_groups:
+                    key = group.get("group_id")
+                    if isinstance(key, str):
+                        groups.setdefault(key, group)
+                lookup = groups.get
             events = []
             for item in items:
                 group_id = str(item.get("target_id", ""))
                 reason = str(item.get("reason", "")).strip()
                 if not reason:
                     raise ValueError("intentional_variant requires a non-empty reason")
-                group = index.group_for(group_id)
+                group = lookup(group_id)
                 if group is None:
                     raise ValueError(f"unknown same-source group: {group_id}")
-                # The server derives membership from this run's immutable index; the
-                # client never gets to choose which coordinates the acknowledgement covers.
-                members = tuple(
-                    sorted(
-                        str(member["stable_identity"])
-                        for member in group.get("members") or ()
-                    )
-                )
-                events.append(
-                    ReviewDecisionEvent(
-                        action="intentional_variant",
-                        run_id=run_id,
-                        targets=members,
-                        reason=reason,
-                        details={"group_id": group_id},
-                        actor=actor,
-                    )
-                )
+                # Never accept the client’s target membership.
+                members = (str(m["stable_identity"]) for m in group.get("members") or ())
+                events.append(ReviewDecisionEvent(
+                    action="intentional_variant",
+                    run_id=run_id,
+                    targets=tuple(sorted(members)),
+                    reason=reason,
+                    details={"group_id": group_id},
+                    actor=actor,
+                ))
             revision = self._log().append(
                 events,
                 expected_revision=kwargs.get("expected_log_revision"),

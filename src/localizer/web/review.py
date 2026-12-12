@@ -17,12 +17,14 @@ import getpass
 import os
 import socket
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from localizer.adapters.storage.glossary import GlossaryRepository, GlossaryTerm
+from localizer.adapters.storage.glossary import GlossaryRepository, GlossaryTerm, _GlossaryIndex
 from localizer.adapters.storage.sqlite_tm import (
     HUMAN_REVIEW_FIELDS,
     SQLiteTranslationMemory,
@@ -31,7 +33,7 @@ from localizer.adapters.storage.sqlite_tm import (
 )
 from localizer.application.local_build import LocalBuildPipeline
 from localizer.application.review_index import INDEX_FILENAME, ReviewIndex
-from localizer.application.review_ledger import ReviewLedger
+from localizer.application.review_ledger import ReviewLedger, _ACTION_STATE
 from localizer.application.review_log import (
     ReviewDecisionEvent,
     ReviewDecisionLog,
@@ -43,6 +45,7 @@ from localizer.rules.placeholder import PlaceholderRule
 
 MAX_COMMIT_ITEMS = 100
 MAX_DECISION_ITEMS = 200
+_MARK_ACTIONS = {"draft", "skip", "defer"}
 
 
 # 队列排序用的处置优先级。**已处理的沉到底部** —— 2000 个决策的场景下，
@@ -59,12 +62,7 @@ _STATE_RANK = {
 
 
 def diff_ops(before: str, after: str) -> List[Dict[str, Any]]:
-    """字符级差异，服务端算。
-
-    前端只渲染 `<ins>`/`<del>`。差异算法放服务端有两个原因：CSP 只允许内联脚本
-    （不能引外部 diff 库），而手写一个 JS diff 又是一份没人测的实现 —— 而
-    `difflib` 是标准库，且这条链路上已经有「判据只有一份」的先例。
-    """
+    """字符级差异。替换按先删除、再插入的顺序返回给前端。"""
     if before == after:
         return [{"op": "equal", "text": after}]
     ops: List[Dict[str, Any]] = []
@@ -72,18 +70,56 @@ def diff_ops(before: str, after: str) -> List[Dict[str, Any]]:
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             ops.append({"op": "equal", "text": after[j1:j2]})
-        elif tag == "delete":
+        if tag in {"delete", "replace"}:
             ops.append({"op": "delete", "text": before[i1:i2]})
-        elif tag == "insert":
-            ops.append({"op": "insert", "text": after[j1:j2]})
-        else:
-            ops.append({"op": "delete", "text": before[i1:i2]})
+        if tag in {"insert", "replace"}:
             ops.append({"op": "insert", "text": after[j1:j2]})
     return ops
 
 
+def _matches_intended_human_write(row, translation: str) -> bool:
+    if row is None or row.get("translation") != translation:
+        return False
+    for field, expected in HUMAN_REVIEW_FIELDS.items():
+        actual = row.get(field)
+        if isinstance(expected, bool):
+            actual = bool(actual)
+        if actual != expected:
+            return False
+    return True
+
+
 class ReviewConflict(RuntimeError):
     """有运行在跑、或者索引/日志已经变了 —— 现在不能写。"""
+
+
+def _append_changes(database, log, events, revision):
+    """Reconcile TM only for decisions not visible after a failed write or fsync."""
+    try:
+        return log.append(events, expected_revision=revision), events, None
+    except Exception as error:
+        if not events or not all(event.after for event in events):
+            raise  # A mark or a legacy caller with no TM images.
+        try:
+            visible = log._visible_ids(events)
+            saved = [event for event in events if event.decision_id in visible]
+            missing = [event for event in events if event.decision_id not in visible]
+            if missing:
+                snapshots = [
+                    {"stable_identity": key, "row": event.before[key]}
+                    for event in missing for key in event.targets
+                ]
+                expected = {key: event.after[key] for event in missing for key in event.targets}
+                with SQLiteTranslationMemory(database) as tm:
+                    tm._restore_if_unchanged(snapshots, expected)
+        except Exception as exc:
+            raise ReviewConflict(
+                "Review 日志写入失败且无法安全还原 TM，请人工核对：" + str(exc)
+            ) from exc
+        if not saved:
+            raise
+        # The caller advances only the recorded ledger entries, then rethrows.
+        return None, saved, error
 
 
 class ReviewUnavailable(RuntimeError):
@@ -118,6 +154,55 @@ class CommitOutcome:
         }
 
 
+@dataclass(frozen=True)
+class _PluralityChoice:
+    """The same group membership drives validation, the write and its receipt."""
+
+    group_id: str
+    source: str
+    translation: str
+    ratio: Optional[float]
+    targets: Tuple[str, ...]
+
+    @classmethod
+    def from_group(cls, row):
+        winner = row["plurality"]
+        return cls(
+            row["group_id"], row["source"], winner["translation"], winner.get("ratio"),
+            tuple(member["stable_identity"] for member in row["members"]),
+        )
+
+    def report(self, written, guarded, errors, audit_id):
+        saved = [i for i in self.targets if i in written]
+        rejected = [
+            {"stable_identity": i, "codes": errors[i]} for i in self.targets if i in errors
+        ]
+        return {
+            "group_id": self.group_id,
+            "source": self.source,
+            "translation": self.translation,
+            "ratio": self.ratio,
+            "audit_id": audit_id if saved else "",
+            "complete": len(saved) == len(self.targets) and not rejected,
+            "requested": len(self.targets),
+            "written": len(saved),
+            "guarded": [
+                {"stable_identity": i, "reason": guarded[i]} for i in self.targets if i in guarded
+            ],
+            "rejected": [],
+            "validation_errors": rejected,
+            "committed_target_ids": saved,
+        }
+
+
+def _plurality_edits(choices):
+    return {
+        identity: str(choice.translation)
+        for choice in choices
+        for identity in choice.targets
+    }
+
+
 class ReviewService:
     def __init__(
         self,
@@ -136,6 +221,7 @@ class ReviewService:
         self._glossary = GlossaryRepository(config.glossary.file)
         self._terms: Optional[Tuple[GlossaryTerm, ...]] = None
         self._pipeline: Optional[LocalBuildPipeline] = None
+        self._term_index: Optional[_GlossaryIndex] = None
 
     # ------------------------------------------------------------------ paths
 
@@ -261,14 +347,8 @@ class ReviewService:
     def glossary_units(self, run_id: str, cluster_id: str) -> Dict[str, Any]:
         """返回一个术语决策覆盖的全部词条，并回显当前人工定稿译文。"""
         index = self.index(run_id)
-        cluster = next(
-            (
-                item
-                for item in self._current_glossary_clusters(index)
-                if item.get("cluster_id") == cluster_id
-            ),
-            None,
-        )
+        clusters = self._current_glossary_clusters(index)
+        cluster = next((c for c in clusters if c.get("cluster_id") == cluster_id), None)
         if cluster is None:
             raise ValueError(f"unknown glossary cluster: {cluster_id}")
         identities = list(cluster.get("violation_identities") or ())
@@ -278,25 +358,17 @@ class ReviewService:
             payload = index.units.get(identity)
             if payload is None:
                 continue
-            rows.append(
-                {
-                    "stable_identity": identity,
-                    **payload,
-                    "original_translation": payload.get("translation") or "",
-                    "committed_translation": committed.get(identity),
-                    "current_translation": committed.get(
-                        identity, payload.get("translation") or ""
-                    ),
-                    "resolved": identity in committed,
-                }
-            )
+            original = payload.get("translation") or ""
+            rows.append({
+                "stable_identity": identity,
+                **payload,
+                "original_translation": original,
+                "committed_translation": committed.get(identity),
+                "current_translation": committed.get(identity, original),
+                "resolved": identity in committed,
+            })
         rows.sort(key=lambda item: (item["relative_path"], item["logical_key"]))
-        return {
-            "available": True,
-            "cluster_id": cluster_id,
-            "total": len(rows),
-            "units": rows,
-        }
+        return {"available": True, "cluster_id": cluster_id, "total": len(rows), "units": rows}
 
     def _term_for_cluster(
         self, cluster: Mapping[str, Any], *, candidates: Optional[Sequence[GlossaryTerm]] = None
@@ -326,6 +398,7 @@ class ReviewService:
         by_source: Dict[str, List[GlossaryTerm]] = {}
         for term in self.terms():
             by_source.setdefault(term.source, []).append(term)
+        units = index.units
         rows: List[Dict[str, Any]] = []
         for raw in index.glossary_clusters:
             cluster = dict(raw)
@@ -333,30 +406,24 @@ class ReviewService:
             candidates = by_source.get(source, ()) if isinstance(source, str) else ()
             term = self._term_for_cluster(cluster, candidates=candidates)
             if term is not None:
-                cluster.update(
-                    {
-                        "match_mode": term.match_mode,
-                        "variants": list(term.variants),
-                        "scope": term.scope,
-                        "exclude_scope": list(term.exclude_scope),
-                        "status": term.status,
-                        "provenance": term.provenance,
-                        "protected": term.human_reviewed,
-                    }
-                )
                 identities = [
-                    identity
-                    for identity in cluster.get("violation_identities", ())
-                    if identity in index.units
-                    and term.applies_to(index.units[identity]["relative_path"])
+                    key for key in cluster.get("violation_identities", ())
+                    if key in units and term.applies_to(units[key]["relative_path"])
                 ]
-                cluster["violation_identities"] = identities
-                files = sorted(
-                    {index.units[identity]["relative_path"] for identity in identities}
+                files = sorted({units[key]["relative_path"] for key in identities})
+                cluster.update(
+                    match_mode=term.match_mode,
+                    variants=list(term.variants),
+                    scope=term.scope,
+                    exclude_scope=list(term.exclude_scope),
+                    status=term.status,
+                    provenance=term.provenance,
+                    protected=term.human_reviewed,
+                    violation_identities=identities,
+                    violation_count=len(identities),
+                    file_count=len(files),
+                    files=files,
                 )
-                cluster["violation_count"] = len(identities)
-                cluster["file_count"] = len(files)
-                cluster["files"] = files
             rows.append(cluster)
         rows.sort(key=lambda item: (-item["violation_count"], item["source_term"]))
         return rows
@@ -396,35 +463,26 @@ class ReviewService:
                 if needle in g["source"].lower()
                 or any(needle in m["translation"].lower() for m in g["members"])
             ]
-        committed = self.human_translations(
-            [
-                member["stable_identity"]
-                for group in rows
-                for member in group["members"]
-            ]
-        )
+        identities = [m["stable_identity"] for group in rows for m in group["members"]]
+        committed = self.human_translations(identities)
         decorated = []
         for group in rows:
-            members = [member["stable_identity"] for member in group["members"]]
-            unified = {committed[key] for key in members if key in committed}
+            members = group["members"]
+            keys = (m["stable_identity"] for m in members)
+            saved = [committed[key] for key in keys if key in committed]
+            unified = set(saved)
             state = ledger.state_of(group["group_id"])
-            # 全部成员都落了同一条人工译文才算这一组解决了。只解决一半的
-            # 「统一」是最坏的结果：剩下的下一次运行会被重译出第 N 种译法。
-            committed_count = sum(key in committed for key in members)
-            resolved = len(unified) == 1 and committed_count == len(members)
-            decorated.append(
-                {
-                    **group,
-                    "state": "committed" if resolved else state,
-                    "resolved": resolved,
-                    "committed_translation": next(iter(unified)) if unified else None,
-                    "committed_members": committed_count,
-                    "variants": self._variants_of(group),
-                    # 审查页“一键同步”使用无比例门槛的唯一最高频译法；它不同于
-                    # ReviewIndex 中为历史自动收敛保留的 >=80% majority。
-                    "plurality": self._plurality_of(group),
-                }
-            )
+            # Only unanimous, complete human coverage resolves a group.
+            resolved = len(unified) == 1 and len(saved) == len(members)
+            decorated.append({
+                **group,
+                "state": "committed" if resolved else state,
+                "resolved": resolved,
+                "committed_translation": next(iter(unified), None),
+                "committed_members": len(saved),
+                "variants": self._variants_of(group),
+                "plurality": self._plurality_of(group),
+            })
         # 已处理的沉到底部；其余按「有唯一最高频译法（可批量）、变体少」排。
         decorated.sort(
             key=lambda g: (
@@ -438,10 +496,7 @@ class ReviewService:
 
     @staticmethod
     def _variants_of(group: Mapping[str, Any]) -> List[Dict[str, Any]]:
-        counts: Dict[str, int] = {}
-        for member in group["members"]:
-            text = member["translation"]
-            counts[text] = counts.get(text, 0) + 1
+        counts = Counter(member["translation"] for member in group["members"])
         return [
             {"translation": text, "count": count}
             for text, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -450,12 +505,9 @@ class ReviewService:
     @staticmethod
     def _plurality_of(group: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """返回非空译文中唯一的最高频译法；并列第一没有多数胜者。"""
-        counts: Dict[str, int] = {}
-        for member in group["members"]:
-            text = str(member.get("translation") or "")
-            if text:
-                counts[text] = counts.get(text, 0) + 1
-        ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        counts = Counter(str(member.get("translation") or "") for member in group["members"])
+        counts.pop("", None)
+        ranked = counts.most_common(2)
         if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
             return None
         text, count = ranked[0]
@@ -478,34 +530,23 @@ class ReviewService:
             if code in (payload.get("codes") or ())
         ]
         committed = self.human_translations([identity for identity, _ in matching])
-        rows = []
-        for identity, payload in matching:
-            state = ledger.state_of(identity)
-            rows.append(
-                {
-                    "stable_identity": identity,
-                    **payload,
-                    "state": state,
-                    # 已定稿的当前译文。UI 靠它回显，而不是回显运行时的原值。
-                    "committed_translation": committed.get(identity),
-                    "resolved": identity in committed,
-                }
-            )
-        # 已处理的沉到底部：定完一条还留在原地，会让人反复扫过做完的东西。
-        rows.sort(
-            key=lambda row: (
-                _STATE_RANK.get(row["state"], 0),
-                row["relative_path"],
-                row["logical_key"],
-            )
-        )
-        window = rows[offset : offset + max(1, min(limit, 500))]
-        return {
-            "available": True,
-            "total": len(rows),
-            "offset": offset,
-            "units": window,
-        }
+        # Preserve identity order on ties and only copy the requested page of payloads.
+        ranked = [(identity, unit, ledger.state_of(identity)) for identity, unit in matching]
+        ranked.sort(key=lambda item: (
+            _STATE_RANK.get(item[2], 0), item[1]["relative_path"], item[1]["logical_key"]
+        ))
+        page = ranked[offset : offset + max(1, min(limit, 500))]
+        rows = [
+            {
+                "stable_identity": identity,
+                **unit,
+                "state": state,
+                "committed_translation": committed.get(identity),
+                "resolved": identity in committed,
+            }
+            for identity, unit, state in page
+        ]
+        return {"available": True, "total": len(ranked), "offset": offset, "units": rows}
 
     def unit(self, run_id: str, stable_identity: str) -> Optional[Dict[str, Any]]:
         index = self.index(run_id)
@@ -513,8 +554,12 @@ class ReviewService:
         if payload is None:
             return None
         rule = PlaceholderRule.for_adapter(payload["adapter_id"])
+        terms = self.terms()
+        term_index = self._term_index
+        if term_index is None:
+            term_index = self._term_index = _GlossaryIndex(terms)
         spans = []
-        for term in self.terms():
+        for term in term_index.candidates(terms, payload.get("source_text")):
             if term.status != "reviewed" or not term.applies_to(payload["relative_path"]):
                 continue
             for start, end, form in term.find_source_spans(payload["source_text"]):
@@ -555,7 +600,7 @@ class ReviewService:
         }
 
     def decisions(self, run_id: str, *, limit: int = 100) -> Dict[str, Any]:
-        events = self._log().read_all()
+        events = [event for event in self._log().read_all() if event.run_id == run_id]
         rows = [
             {
                 "decision_id": event.decision_id,
@@ -567,10 +612,9 @@ class ReviewService:
                 "actor": dict(event.actor),
                 "details": dict(event.details),
             }
-            for event in events
-            if event.run_id == run_id
+            for event in events[-limit:]
         ]
-        return {"available": True, "total": len(rows), "decisions": rows[-limit:]}
+        return {"available": True, "total": len(events), "decisions": rows}
 
     # ----------------------------------------------------------------- checks
 
@@ -601,6 +645,37 @@ class ReviewService:
                 "等它结束再提交。"
             )
 
+    @staticmethod
+    def _checked_revision(log: ReviewDecisionLog, expected_log_revision: Optional[str]) -> str:
+        # Preserve the existing HTTP 500 on a stale bulk/glossary preflight.
+        # Importing LogRevisionMismatch here would change the response to 409.
+        revision = log.revision()
+        if expected_log_revision is not None and expected_log_revision != revision:
+            raise LogRevisionMismatch(
+                "review log changed since you read it "
+                f"(expected {expected_log_revision}, now {revision}); reload and retry"
+            )
+        return revision
+
+    def _record(self, run_id, events, expected_revision, *, committed=False):
+        """Append first. A refused write must not advance ledger state or cursor."""
+        revision, events, error = _append_changes(
+            self.config.tm.database, self._log(), events, expected_revision,
+        )
+        ledger = self.ledger(run_id)
+        for event in events:
+            state = "committed" if committed else _ACTION_STATE[event.action]
+            for target in event.targets:
+                ledger.mark(
+                    target, state, decision_id=event.decision_id, translation=event.translation
+                )
+        if events and not committed:
+            ledger.cursor = events[-1].targets[0]
+        ledger.save()
+        if error is not None:
+            raise error
+        return revision, ledger
+
     def commit(
         self,
         run_id: str,
@@ -624,9 +699,42 @@ class ReviewService:
         if not reason.strip():
             raise ValueError("commit requires a non-empty reason")
 
-        index = self.index(run_id)
-        # **服务端自己重跑判据**，不信客户端传来的结果。
-        result = self.rechecker(run_id).check(edits)
+        # Validate and write the same immutable sidecar. Custom checkers need
+        # not expose an index, so keep the service as their coordinate source.
+        checker = self.rechecker(run_id)
+        index = checker.index if type(checker) is ReviewRechecker else self.index(run_id)
+        self._check_debt(checker.check(edits), accepted_debt)
+        guard = partial(self._guard_unify, edits) if action == "unify" and self._guard_unify else None
+        outcome, before, after = self._write_edits(index, edits, allow_remote_override, guard)
+
+        audit_id = uuid.uuid4().hex
+        events = [
+            ReviewDecisionEvent(
+                action="accept_debt" if accepted_debt else action,
+                run_id=run_id,
+                targets=(identity,),
+                translation=edits[identity],
+                reason=reason,
+                before={identity: before.get(identity)},
+                after={identity: after[identity]} if self._capture_after else {},
+                details={"audit_id": audit_id, "accepted_debt": dict(accepted_debt or {})},
+                actor=self._actor(),
+            )
+            for identity in outcome.written
+        ]
+        revision, _ = self._record(run_id, events, expected_log_revision, committed=True)
+        return CommitOutcome(
+            audit_id=audit_id,
+            requested=len(edits),
+            written=len(outcome.written),
+            guarded=outcome.guarded,
+            rejected=(),
+            log_revision=revision,
+            committed_target_ids=outcome.written,
+        )
+
+    @staticmethod
+    def _check_debt(result, accepted_debt):
         if result.unknown_identities:
             raise ValueError(
                 f"these identities are not in this run's review index: "
@@ -645,72 +753,32 @@ class ReviewService:
                     + "。确认要带着它们落表的话，请提供 accepted_debt{codes, reason}。"
                 )
 
-        entries = []
+    # The legacy service writes before-images only. The coordinated dashboard
+    # records both images and rechecks unanimous edits under the SQLite lock.
+    _capture_after = False
+    _guard_unify = None
+
+    def _write_edits(self, index, edits, allow_remote_override, guard):
+        """Capture every before-image; only successfully written rows get an event."""
         with SQLiteTranslationMemory(self.config.tm.database) as tm:
-            before = tm.rows_for(list(edits))
+            entries = []
             for identity, text in edits.items():
-                payload = index.units[identity]
-                entries.append(
-                    TMEntry(
-                        stable_identity=identity,
-                        project_id=self.config.project.id,
-                        adapter_id=payload["adapter_id"],
-                        relative_path=payload["relative_path"],
-                        logical_key=payload["logical_key"],
-                        source_text=payload["source_text"],
-                        source_fingerprint=payload["source_fingerprint"],
-                        translation=text,
-                        **HUMAN_REVIEW_FIELDS,
-                    )
-                )
+                unit = index.units[identity]
+                entries.append(TMEntry(
+                    stable_identity=identity,
+                    project_id=self.config.project.id,
+                    adapter_id=unit["adapter_id"],
+                    relative_path=unit["relative_path"],
+                    logical_key=unit["logical_key"],
+                    source_text=unit["source_text"],
+                    source_fingerprint=unit["source_fingerprint"],
+                    translation=text,
+                    **HUMAN_REVIEW_FIELDS,
+                ))
             try:
-                outcome = tm.apply_human_review(
-                    entries, allow_remote_override=allow_remote_override
-                )
+                return tm._review_with_images(entries, allow_remote_override, guard)
             except TMGuardError as exc:
                 raise ReviewConflict(str(exc)) from exc
-
-        log = self._log()
-        audit_id = uuid.uuid4().hex
-        events = []
-        for identity in outcome.written:
-            events.append(
-                ReviewDecisionEvent(
-                    action="accept_debt" if accepted_debt else action,
-                    run_id=run_id,
-                    targets=(identity,),
-                    translation=edits[identity],
-                    reason=reason,
-                    before={identity: before.get(identity)},
-                    details={
-                        "audit_id": audit_id,
-                        "accepted_debt": dict(accepted_debt or {}),
-                    },
-                    actor=self._actor(),
-                )
-            )
-        revision = log.append(events, expected_revision=expected_log_revision)
-
-        ledger = self.ledger(run_id)
-        for event in events:
-            for target in event.targets:
-                ledger.mark(
-                    target, "committed",
-                    decision_id=event.decision_id,
-                    translation=event.translation,
-                )
-        self._ledger_path(run_id).parent.mkdir(parents=True, exist_ok=True)
-        ledger.save()
-
-        return CommitOutcome(
-            audit_id=audit_id,
-            requested=len(edits),
-            written=len(outcome.written),
-            guarded=outcome.guarded,
-            rejected=(),
-            log_revision=revision,
-            committed_target_ids=outcome.written,
-        )
 
     def unify(
         self,
@@ -743,6 +811,16 @@ class ReviewService:
             action="unify",
         )
 
+    def _bulk_groups(self, run_id: str):
+        """Page through the public filter before any commit can reorder the queue."""
+        rows = []
+        while True:
+            page = self.groups(run_id, limit=500, offset=len(rows))
+            batch = list(page["groups"])
+            rows.extend(batch)
+            if not batch or len(rows) >= int(page["total"]):
+                return rows
+
     def unify_majorities(
         self,
         run_id: str,
@@ -750,118 +828,42 @@ class ReviewService:
         reason: str,
         expected_log_revision: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """把全部未解决同源多译组按唯一最高频非空译文同步到组内坐标。
+        """按唯一最高频的非空译文同步，每组遇到新增 error 就整组跳过。
 
-        这是审查阶段的显式人工批量动作，不沿用历史自动收敛的 >=80% 门槛。
-        只要某个非空译文的出现次数唯一最高就胜出；并列第一没有可定义的多数，
-        因此跳过并在结果中报告。空译文不参与投票，但会被胜出译文补齐。
-
-        普通客户端 commit 的 100 条上限是请求面防护；这里的目标集合完全来自服务端
-        review index，因此可以走受信批处理。先一次性重验全部候选，任何会引入新 error
-        的组整组跳过；其余坐标通过同一个 TM 事务写入，避免 2000 组反复读取日志和 ledger。
-        受远端保护的坐标仍不写，所属组会明确显示为不完整。
+        候选取自服务端审查队列，可超过普通请求的 100 条上限。
+        写入时重新校验剩余候选，保留远端保护并逐组报告不完整的写入。
         """
         self._assert_writable()
         if not reason.strip():
             raise ValueError("majority sync requires a non-empty reason")
         log = self._log()
-        revision = log.revision()
-        if expected_log_revision is not None and expected_log_revision != revision:
-            raise LogRevisionMismatch(
-                "review log changed since you read it "
-                f"(expected {expected_log_revision}, now {revision}); reload and retry"
-            )
+        revision = self._checked_revision(log, expected_log_revision)
 
-        # 先做全部展示组的稳定快照，再开始写。否则每统一一组都会改变排序，
-        # offset 翻页会漏组。
-        rows: List[Dict[str, Any]] = []
-        offset = 0
-        while True:
-            page = self.groups(run_id, limit=500, offset=offset)
-            batch = list(page["groups"])
-            rows.extend(batch)
-            offset += len(batch)
-            if not batch or offset >= int(page["total"]):
-                break
+        rows = self._bulk_groups(run_id)
         unresolved = [row for row in rows if not row.get("resolved")]
-        eligible = [row for row in unresolved if row.get("plurality")]
+        eligible = [_PluralityChoice.from_group(row) for row in unresolved if row.get("plurality")]
         skipped = [row for row in unresolved if not row.get("plurality")]
 
-        all_edits = {
-            member["stable_identity"]: str(group["plurality"]["translation"])
-            for group in eligible
-            for member in group["members"]
-        }
-        precheck = self.rechecker(run_id).check(all_edits)
-        introduced_by_identity: Dict[str, List[str]] = {}
+        precheck = self.rechecker(run_id).check(_plurality_edits(eligible))
+        errors: Dict[str, List[str]] = {}
         for identity, code in precheck.introduced_errors:
-            introduced_by_identity.setdefault(identity, []).append(code)
-        validation_skipped = [
-            group
-            for group in eligible
-            if any(
-                member["stable_identity"] in introduced_by_identity
-                for member in group["members"]
-            )
-        ]
-        validation_skipped_ids = {group["group_id"] for group in validation_skipped}
-        writable_groups = [
-            group for group in eligible if group["group_id"] not in validation_skipped_ids
-        ]
-        writable_edits = {
-            member["stable_identity"]: str(group["plurality"]["translation"])
-            for group in writable_groups
-            for member in group["members"]
-        }
+            errors.setdefault(identity, []).append(code)
+        validation_skipped = [choice for choice in eligible if any(i in errors for i in choice.targets)]
+        blocked = {choice.group_id for choice in validation_skipped}
+        writable_edits = _plurality_edits(choice for choice in eligible if choice.group_id not in blocked)
 
-        outcome: Optional[CommitOutcome] = None
+        outcome = None
         if writable_edits:
             outcome = self.commit(
-                run_id,
-                writable_edits,
-                reason=reason,
-                expected_log_revision=revision,
-                action="unify",
-                _trusted_bulk=True,
+                run_id, writable_edits, reason=reason, expected_log_revision=revision,
+                action="unify", _trusted_bulk=True,
             )
             revision = outcome.log_revision
 
-        written_ids = set(outcome.committed_target_ids if outcome else ())
+        written = set(outcome.committed_target_ids if outcome else ())
         guarded = dict(outcome.guarded if outcome else ())
         audit_id = outcome.audit_id if outcome else ""
-        results = []
-        for group in eligible:
-            plurality = group["plurality"]
-            identities = [member["stable_identity"] for member in group["members"]]
-            group_written = [identity for identity in identities if identity in written_ids]
-            group_guarded = [
-                {"stable_identity": identity, "reason": guarded[identity]}
-                for identity in identities
-                if identity in guarded
-            ]
-            validation_errors = [
-                {"stable_identity": identity, "codes": introduced_by_identity[identity]}
-                for identity in identities
-                if identity in introduced_by_identity
-            ]
-            complete = len(group_written) == len(identities) and not validation_errors
-            results.append(
-                {
-                    "group_id": group["group_id"],
-                    "source": group["source"],
-                    "translation": plurality["translation"],
-                    "ratio": plurality.get("ratio"),
-                    "audit_id": audit_id if group_written else "",
-                    "complete": complete,
-                    "requested": len(identities),
-                    "written": len(group_written),
-                    "guarded": group_guarded,
-                    "rejected": [],
-                    "validation_errors": validation_errors,
-                    "committed_target_ids": group_written,
-                }
-            )
-
+        results = [choice.report(written, guarded, errors, audit_id) for choice in eligible]
         completed = sum(1 for item in results if item["complete"])
         return {
             "strategy": "unique_non_empty_plurality",
@@ -931,12 +933,7 @@ class ReviewService:
             raise ValueError("glossary term behind this cluster no longer exists")
 
         log = self._log()
-        revision = log.revision()
-        if expected_log_revision is not None and expected_log_revision != revision:
-            raise LogRevisionMismatch(
-                "review log changed since you read it "
-                f"(expected {expected_log_revision}, now {revision}); reload and retry"
-            )
+        revision = self._checked_revision(log, expected_log_revision)
         if pattern in term.exclude_scope:
             return {
                 "complete": True,
@@ -948,19 +945,13 @@ class ReviewService:
                 "log_revision": revision,
             }
 
-        updated = replace(
-            term,
-            exclude_scope=tuple((*term.exclude_scope, pattern)),
-        )
+        updated = replace(term, exclude_scope=(*term.exclude_scope, pattern))
         terms = list(self.terms())
         terms[terms.index(term)] = updated
-        self._glossary.destructive_replace_all(
-            terms,
-            destructive=True,
-            reason=reason,
-        )
+        self._glossary.destructive_replace_all(terms, destructive=True, reason=reason)
         self._terms = tuple(terms)
         self._pipeline = None
+        self._term_index = None
         event = ReviewDecisionEvent(
             action="glossary",
             run_id=run_id,
@@ -972,9 +963,7 @@ class ReviewService:
                 "path_glob": pattern,
                 "matched_files": matching_files,
                 "after": asdict(updated),
-                "maintenance_directory": str(
-                    self._glossary.maintenance_directory
-                ),
+                "maintenance_directory": str(self._glossary.maintenance_directory),
             },
             actor=self._actor(),
         )
@@ -1007,37 +996,29 @@ class ReviewService:
         if missing:
             raise ValueError(f"unknown decision ids: {', '.join(sorted(missing))}")
 
-        snapshots = []
-        targets: List[str] = []
-        for event in events:
-            for identity in event.targets:
-                snapshots.append(
-                    {"stable_identity": identity, "row": event.before.get(identity)}
-                )
-                targets.append(identity)
+        snapshots = [
+            {"stable_identity": key, "row": event.before.get(key)}
+            for event in events for key in event.targets
+        ]
+        targets = [snapshot["stable_identity"] for snapshot in snapshots]
         with SQLiteTranslationMemory(self.config.tm.database) as tm:
             try:
                 restored = tm.restore_rows(snapshots)
             except TMGuardError as exc:
                 raise ReviewConflict(str(exc)) from exc
 
-        revision = log.append(
-            [
-                ReviewDecisionEvent(
-                    action="revert",
-                    run_id=run_id,
-                    targets=tuple(targets),
-                    reason="撤销",
-                    details={"reverted_decision_ids": sorted(wanted)},
-                    actor=self._actor(),
-                )
-            ],
-            expected_revision=expected_log_revision,
+        event = ReviewDecisionEvent(
+            action="revert",
+            run_id=run_id,
+            targets=tuple(targets),
+            reason="撤销",
+            details={"reverted_decision_ids": sorted(wanted)},
+            actor=self._actor(),
         )
+        revision = log.append([event], expected_revision=expected_log_revision)
         ledger = self.ledger(run_id)
         for identity in targets:
             ledger.mark(identity, "reverted")
-        self._ledger_path(run_id).parent.mkdir(parents=True, exist_ok=True)
         ledger.save()
         return {"restored": restored, "targets": targets, "log_revision": revision}
 
@@ -1050,14 +1031,12 @@ class ReviewService:
     ) -> Dict[str, Any]:
         """草稿 / 跳过 / 待议。不写 TM，只进日志与 ledger。"""
         if len(items) > MAX_DECISION_ITEMS:
-            raise ValueError(
-                f"at most {MAX_DECISION_ITEMS} items per request"
-            )
+            raise ValueError(f"at most {MAX_DECISION_ITEMS} items per request")
         actor = self._actor()
         events = []
         for item in items:
             action = str(item.get("action", ""))
-            if action not in {"draft", "skip", "defer"}:
+            if action not in _MARK_ACTIONS:
                 raise ValueError(f"mark only accepts draft/skip/defer, got {action!r}")
             events.append(
                 ReviewDecisionEvent(
@@ -1069,18 +1048,5 @@ class ReviewService:
                     actor=actor,
                 )
             )
-        revision = self._log().append(events, expected_revision=expected_log_revision)
-        ledger = self.ledger(run_id)
-        state_of = {"draft": "draft", "skip": "skipped", "defer": "deferred"}
-        for event in events:
-            for target in event.targets:
-                ledger.mark(
-                    target, state_of[event.action],
-                    decision_id=event.decision_id,
-                    translation=event.translation,
-                )
-        if items:
-            ledger.cursor = str(items[-1]["target_id"])
-        self._ledger_path(run_id).parent.mkdir(parents=True, exist_ok=True)
-        ledger.save()
+        revision, ledger = self._record(run_id, events, expected_log_revision)
         return {"log_revision": revision, "counters": ledger.counters()}

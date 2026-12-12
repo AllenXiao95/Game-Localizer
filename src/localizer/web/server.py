@@ -96,24 +96,6 @@ class _Handler(_impl._Handler):
                 **filters,
             ))
 
-    def _review_post(self, route: str, payload: dict) -> None:
-        if route != "/api/review/revert":
-            super()._review_post(route, payload)
-            return
-        service = self.review
-        if service is None:
-            self._method_not_allowed()
-            return
-        self._json(
-            safe_revert(
-                service,
-                str(payload.get("run_id", "")),
-                list(payload.get("decision_ids") or []),
-                reason=str(payload.get("reason", "")),
-                expected_log_revision=payload.get("expected_log_revision"),
-            )
-        )
-
 
 class DashboardServer(_impl.DashboardServer):
     """Dashboard using explicit handler/service classes and one shared TM lock."""
