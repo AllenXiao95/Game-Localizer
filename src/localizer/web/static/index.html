@@ -301,6 +301,22 @@ let selectedVariant = new URLSearchParams(window.location.search).get("variant")
 let qaFilter = { severity: "", code: "", q: "" };
 let qaOffset = 0;
 
+// The core dashboard also runs without the optional workflow presentation.
+const dashboard = window.LocalizerDashboard = {};
+const requests = new Map();
+// One writer per view. A new request supersedes even an A → B → A round-trip.
+// The owner check also discards responses for a detached editor or filter.
+function latestRequest(key, owner) {
+  const ticket = Symbol();
+  requests.set(key, ticket);
+  return () => requests.get(key) === ticket && (!owner || owner.isConnected);
+}
+
+function message(node, kind, text) {
+  node.className = "chip " + kind;
+  node.textContent = text;
+}
+
 // Views keep their DOM mounted so tab changes never discard a draft.
 function showView(view) {
   document.body.dataset.view = view;
@@ -330,30 +346,34 @@ function variantLabel(name) {
   return name || "单一资源目录";
 }
 
-function scopedApiPath(path) {
-  if (!selectedVariant) return path;
+function scopedApiPath(path, variant = selectedVariant) {
+  if (!variant) return path;
   const url = new URL(path, window.location.origin);
-  url.searchParams.set("variant", selectedVariant);
+  url.searchParams.set("variant", variant);
   return `${url.pathname}${url.search}`;
 }
 
-async function api(path) {
-  const target = scopedApiPath(path);
+async function api(path, variant = selectedVariant) {
+  const target = scopedApiPath(path, variant);
   const res = await fetch(target, { headers: { Accept: "application/json" } });
   if (!res.ok) throw new Error(`${res.status} ${path}`);
   return res.json();
 }
 
 async function postApi(path, payload) {
-  const bodyPayload = { ...payload, variant: selectedVariant };
-  const res = await fetch(path, {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json", "X-Localizer-Action": "1" },
-    body: JSON.stringify(bodyPayload),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.message || `${res.status} ${path}`);
-  return body;
+  const release = dashboard.workflow?.startAction();
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Localizer-Action": "1" },
+      body: JSON.stringify({ ...payload, variant: selectedVariant }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || `${res.status} ${path}`);
+    return body;
+  } finally {
+    release?.();
+  }
 }
 
 /* -------------------------------------------------------------- task run */
@@ -372,9 +392,11 @@ function taskPayload(includePreflight = false) {
 }
 
 function invalidatePreflight() {
+  if (requests.delete("preflight")) $("taskMessage").textContent = "";
   currentPreflight = null;
   $("launchTask").disabled = true;
   $("preflightPanel").innerHTML = `<div class="empty">参数已变化，请重新分析待翻译内容。</div>`;
+  dashboard.workflow?.refresh();
 }
 
 function staleRows(entries) {
@@ -425,12 +447,14 @@ function renderPreflight() {
       <tbody>${rows}</tbody></table></div>` : `<div class="empty">所有词条均已有可用译文；启动后不会调用模型。</div>`}`;
   $("launchTask").disabled = Boolean(stale.count);
   $("confirmPreflightStale")?.addEventListener("click", async () => {
+    if (p !== currentPreflight) return;
     const button = $("confirmPreflightStale"), message = $("confirmPreflightStaleMsg");
     button.disabled = true; message.textContent = "正在备份并重新校验候选…";
     try {
       const result = await postApi("/api/tasks/confirm-stale", {
         preflight_id: p.preflight_id,
       });
+      if (currentPreflight !== p) return;
       currentPreflight = null;
       $("launchTask").disabled = true;
       $("preflightPanel").innerHTML = `<div class="note" style="border-color:var(--ok)">
@@ -466,21 +490,37 @@ function renderVariantOptions() {
 }
 
 async function switchVariant(variant, { updateTaskForm = true } = {}) {
-  selectedVariant = String(variant || "");
-  currentPreflight = null;
-  selectedRun = null;
-  detail = null;
+  const current = latestRequest("variant");
+  invalidatePreflight();
+  const form = $("taskMessage");
+  let summary, profiles, runPayload, taskPayload;
+  try {
+    summary = await api("/api/overview", variant || "");
+    if (!current()) return false;
+    const active = summary.project.active_variant || "";
+    [profiles, runPayload, taskPayload] = await Promise.all(
+      ["/api/task-profiles", "/api/runs", "/api/tasks"].map(path => api(path, active)));
+    if (!current()) return false;
+  } catch (err) {
+    if (current()) {
+      renderVariantOptions();
+      message(form, "err", err.message);
+    }
+    return false;
+  } finally {
+    if (current()) requests.delete("variant");
+  }
+  // Commit the new project atomically so an error never mixes resource roots.
+  requests.clear();
+  overview = summary;
+  selectedVariant = overview.project.active_variant || "";
+  selectedRun = detail = review.session = null;
   activeTab = "summary";
   qaOffset = 0;
-  overview = await api("/api/overview");
-  selectedVariant = overview.project.active_variant || "";
   const url = new URL(window.location.href);
   if (selectedVariant) url.searchParams.set("variant", selectedVariant);
   else url.searchParams.delete("variant");
   window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-  const [profiles, runPayload, taskPayload] = await Promise.all([
-    api("/api/task-profiles"), api("/api/runs"), api("/api/tasks"),
-  ]);
   taskProfiles = profiles.profiles;
   runs = runPayload.runs;
   tasks = taskPayload.tasks;
@@ -496,18 +536,11 @@ async function switchVariant(variant, { updateTaskForm = true } = {}) {
   renderVariantOptions(); renderTaskProfiles(); renderHeader(); renderTm();
   renderTaskStatus(); renderRuns(); renderPipeline();
   $("tabBody").innerHTML = `<div class="empty">左侧选择一次运行</div>`;
-  $("taskMessage").className = "chip ok";
-  $("taskMessage").textContent = `已切换到 ${variantLabel(selectedVariant)}`;
+  message(form, "ok", `已切换到 ${variantLabel(selectedVariant)}`);
+  dashboard.history?.reset();
+  return true;
 }
 
-// M6：对象级幂等跳过必须可见。GitHub/R2 摘要一致时会跳过重传，此前面板只显示
-// target:status，操作者看到"成功"却无法区分"真上传了"和"什么都没做"——
-// 而这两者在一次补发里是完全不同的结论。
-//
-// 抽成独立函数是为了**能被真正执行地测试**。它原来内联在 renderTaskStatus 里，
-// 测试只能断言源码里出现过 `o.skipped`/"上传"/"跳过" —— 于是把 filter 写成
-// `!o.skipped`（上传与跳过对调）依然全绿，而面板会把"上传 2 跳过 1"显示成
-// "上传 1 跳过 2"。tests/test_release_observability.py 现在用 node 执行这个函数。
 function publishSummary(target) {
   const objects = target.objects || [];
   // 旧回执没有 objects，更旧的回执有 objects 但没有 skipped 字段。
@@ -523,6 +556,7 @@ function publishSummary(target) {
 }
 
 function renderTaskStatus() {
+  dashboard.publish?.decorate();
   const latest = tasks[0];
   if (!latest) {
     $("taskStatus").textContent = "";
@@ -537,9 +571,6 @@ function renderTaskStatus() {
     : gate
     ? (gate.passed ? "QA 通过" : `QA 未通过：${num(gate.error_count)} error / ${num(gate.failed_unit_count)} failed`)
     : "QA 尚未完成";
-  // M6：对象级幂等跳过必须可见。GitHub/R2 摘要一致时会跳过重传，此前面板只显示
-  // target:status，操作者看到"成功"却无法区分"真上传了"和"什么都没做"——
-  // 而这两者在一次补发里是完全不同的结论。
   const publishDetail = publishing?.targets?.map((x) => publishSummary(x)).join(" / ");
   const detail = latest.status === "waiting_confirmation"
     ? `资源已更新，等待确认 ${num(latest.confirmation?.count)} 条 formal 记录`
@@ -560,28 +591,17 @@ function renderTaskStatus() {
 }
 
 function bindTaskForm() {
-  $("taskVariant").addEventListener("change", async () => {
-    try {
-      await switchVariant($("taskVariant").value);
-    } catch (err) {
-      selectedVariant = overview?.project?.active_variant || "";
-      renderVariantOptions();
-      $("taskMessage").className = "chip err";
-      $("taskMessage").textContent = err.message;
-    }
-  });
+  const notify = (kind, text) => message($("taskMessage"), kind, text);
+  $("taskVariant").addEventListener("change", () => switchVariant($("taskVariant").value));
   $("taskProfile").addEventListener("change", async () => {
+    requests.delete("variant");
+    requests.delete("profile");
+    renderVariantOptions();
     const profile = taskProfiles.find((p) => p.id === $("taskProfile").value);
     if (!profile) return;
-    try {
-      if (profile.variant && profile.variant !== selectedVariant) {
-        await switchVariant(profile.variant, { updateTaskForm: false });
-        $("taskProfile").value = profile.id;
-      }
-    } catch (err) {
-      $("taskMessage").className = "chip err";
-      $("taskMessage").textContent = err.message;
-      return;
+    if (profile.variant && profile.variant !== selectedVariant) {
+      if (!await switchVariant(profile.variant, { updateTaskForm: false })) return;
+      $("taskProfile").value = profile.id;
     }
     $("profileName").value = profile.name;
     $("taskVersion").value = profile.version;
@@ -594,51 +614,58 @@ function bindTaskForm() {
     $(id).addEventListener(id === "taskMode" ? "change" : "input", invalidatePreflight);
   }
   $("saveProfile").addEventListener("click", async () => {
+    if (requests.has("variant")) return;
+    const current = latestRequest("profile");
     try {
       const profile = await postApi("/api/task-profiles", {
         ...taskPayload(),
         id: $("taskProfile").value || undefined,
         name: $("profileName").value.trim(),
       });
-      taskProfiles = (await api("/api/task-profiles")).profiles;
+      if (!current()) return;
+      const result = await api("/api/task-profiles");
+      if (!current()) return;
+      taskProfiles = result.profiles;
       renderTaskProfiles(); $("taskProfile").value = profile.id;
-      $("taskMessage").className = "chip ok"; $("taskMessage").textContent = "预设已保存";
+      notify("ok", "预设已保存");
     } catch (err) {
-      $("taskMessage").className = "chip err"; $("taskMessage").textContent = err.message;
+      if (current()) notify("err", err.message);
     }
   });
   $("preflightTask").addEventListener("click", async () => {
-    $("preflightTask").disabled = true;
-    $("taskMessage").className = "chip warn";
-    $("taskMessage").textContent = "正在只读扫描资源与 TM…";
+    if (requests.has("variant")) return;
+    const current = latestRequest("preflight");
+    currentPreflight = null;
+    $("launchTask").disabled = $("preflightTask").disabled = true;
+    notify("warn", "正在只读扫描资源与 TM…");
     try {
-      currentPreflight = await postApi("/api/tasks/preflight", taskPayload());
+      const plan = await postApi("/api/tasks/preflight", taskPayload());
+      if (!current()) return;
+      currentPreflight = plan;
       renderPreflight();
-      $("launchTask").disabled = Boolean(currentPreflight.stale_formal?.count);
-      $("taskMessage").className = "chip ok";
-      $("taskMessage").textContent = `预检完成：${num(currentPreflight.pending_units)} 条待翻译`;
+      notify("ok", `预检完成：${num(plan.pending_units)} 条待翻译`);
     } catch (err) {
+      if (!current()) return;
       currentPreflight = null;
       $("launchTask").disabled = true;
       $("preflightPanel").innerHTML = `<div class="empty">预检失败：${esc(err.message)}</div>`;
-      $("taskMessage").className = "chip err"; $("taskMessage").textContent = err.message;
+      notify("err", err.message);
     } finally {
       $("preflightTask").disabled = false;
     }
   });
   $("launchTask").addEventListener("click", async () => {
+    const plan = currentPreflight;
     try {
-      if (!currentPreflight) throw new Error("请先分析待翻译内容");
+      if (!plan) throw new Error("请先分析待翻译内容");
       const task = await postApi("/api/tasks/run", taskPayload(true));
+      if (plan !== currentPreflight) return;
       $("taskRunId").value = task.run_id;
-      $("taskMessage").className = "chip ok"; $("taskMessage").textContent = "任务已入队";
+      notify("ok", "任务已入队");
       currentPreflight = null; $("launchTask").disabled = true;
-      tasks = (await api("/api/tasks")).tasks; renderTaskStatus();
-      activeTab = "live";
-      await refresh();
-      await selectRun(task.run_id);
+      await openQueuedRun(task.run_id);
     } catch (err) {
-      $("taskMessage").className = "chip err"; $("taskMessage").textContent = err.message;
+      if (plan === currentPreflight) notify("err", err.message);
     }
   });
 }
@@ -646,6 +673,7 @@ function bindTaskForm() {
 /* ---------------------------------------------------------------- pipeline */
 
 function renderPipeline() {
+  if (dashboard.workflow) return dashboard.workflow.refresh();
   if (!overview) return;
   const current = detail?.stage || null;
   const order = overview.pipeline.map((s) => s.key);
@@ -692,19 +720,35 @@ function renderRuns() {
   }).join("");
   $("runlist").querySelectorAll(".run").forEach((el) =>
     el.addEventListener("click", () => selectRun(el.dataset.run)));
+  dashboard.workflow?.decorateRuns();
+}
+
+async function openQueuedRun(runId) {
+  activeTab = "live";
+  await Promise.all([selectRun(runId), refresh(null, false)]);
 }
 
 async function selectRun(runId, open = true) {
   if (open) showView("run");
   if (selectedRun === runId && detail && activeTab === "review") return;
+  const current = latestRequest("run");
+  requests.delete("tab");
   selectedRun = runId;
+  detail = review.session = null;
+  $("tabBody").innerHTML = `<div class="empty">载入中…</div>`;
   renderRuns();
-  const result = await api(`/api/runs/${encodeURIComponent(runId)}`);
-  if (runId !== selectedRun) return;
-  detail = result;
-  renderPipeline();
-  renderTabs();
-  await renderTab();
+  try {
+    const result = await api(`/api/runs/${encodeURIComponent(runId)}`);
+    if (!current()) return;
+    detail = result;
+    renderPipeline();
+    renderTabs();
+    await renderTab();
+  } catch (err) {
+    if (!current()) return;
+    requests.delete("run");
+    $("tabBody").innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
 }
 
 /* ------------------------------------------------------------------- tabs */
@@ -722,16 +766,23 @@ function renderTabs() {
   $("tabs").innerHTML = TABS.map(([k, label]) =>
     `<button data-tab="${k}" aria-selected="${k === activeTab}">${label}</button>`).join("");
   $("tabs").querySelectorAll("button").forEach((b) =>
-    b.addEventListener("click", async () => { activeTab = b.dataset.tab; renderTabs(); await renderTab(); }));
+    b.addEventListener("click", () => {
+      if (activeTab === "review" && b.dataset.tab === activeTab && review.session) return;
+      activeTab = b.dataset.tab; renderTabs(); renderTab();
+    }));
+  dashboard.workflow?.decorateTabs();
 }
 
 async function renderTab() {
   if (!detail) return;
   const body = $("tabBody");
-  if (activeTab === "review") { await renderReview(); return; }
-  if (activeTab === "summary") {
+  const current = latestRequest("tab");
+  review.session = null;
+  if (activeTab === "review") await renderReview(current);
+  else if (activeTab === "summary") {
     const task = detail.task;
     if (task?.error?.type === "StaleFormalEntryError" && !task.confirmation) {
+      body.innerHTML = `<div class="empty">载入中…</div>`;
       try {
         task.confirmation = await api(
           `/api/tasks/stale-formal?run_id=${encodeURIComponent(selectedRun)}`
@@ -740,6 +791,7 @@ async function renderTab() {
         task.confirmation_error = err.message;
       }
     }
+    if (!current()) return;
     body.innerHTML = viewSummary(); bindSummary();
   }
   else if (activeTab === "live") body.innerHTML = viewLive();
@@ -747,6 +799,9 @@ async function renderTab() {
   else if (activeTab === "artifact") { body.innerHTML = viewArtifact(); bindArtifact(); }
   else if (activeTab === "files") { body.innerHTML = viewFiles(); bindFiles(); }
   else if (activeTab === "qa") { body.innerHTML = viewQaShell(); bindQa(); await loadQa(); }
+  if (!current()) return;
+  dashboard.workflow?.onTab();
+  dashboard.publish?.decorate();
 }
 
 function unavailable(node) {
@@ -823,8 +878,7 @@ function bindSummary() {
     try {
       const result = await postApi("/api/tasks/confirm-stale", { run_id: selectedRun });
       message.textContent = `已退休 ${num(result.removed)} 条，原任务已重新入队。`;
-      tasks = (await api("/api/tasks")).tasks;
-      renderTaskStatus(); activeTab = "live"; await refresh();
+      if (button.isConnected) await openQueuedRun(selectedRun);
     } catch (err) {
       button.disabled = false; message.textContent = err.message;
     }
@@ -984,22 +1038,18 @@ function viewArtifact() {
 }
 
 function bindArtifact() {
-  const button = $("publishRelease"), message = $("publishMessage");
+  const button = $("publishRelease"), status = $("publishMessage");
   if (!button) return;
   button.addEventListener("click", async () => {
     button.disabled = true;
-    message.className = "chip warn";
-    message.textContent = "发布任务入队中…";
+    message(status, "warn", "发布任务入队中…");
     try {
       const task = await postApi("/api/tasks/publish", { run_id: selectedRun });
-      message.className = "chip ok";
-      message.textContent = `发布任务 ${task.task_id.slice(0, 8)} 已入队；将依次尝试全部 target`;
-      tasks = (await api("/api/tasks")).tasks;
-      renderTaskStatus();
+      message(status, "ok", `发布任务 ${task.task_id.slice(0, 8)} 已入队；将依次尝试全部 target`);
+      if (button.isConnected) await refresh(null, false);
     } catch (err) {
       button.disabled = false;
-      message.className = "chip err";
-      message.textContent = err.message;
+      message(status, "err", err.message);
     }
   });
 }
@@ -1018,13 +1068,17 @@ function bindFiles() {
   $("tabBody").querySelectorAll("a[data-file]").forEach((a) =>
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
-      const view = $("fileView");
+      const view = $("fileView"), current = latestRequest("file", view);
       view.hidden = false;
       view.textContent = "载入中…";
       try {
         const payload = await api(`/api/file?path=${encodeURIComponent(a.dataset.file)}`);
+        if (!current()) return;
         view.textContent = (payload.truncated ? "（已截断，仅显示末尾 256 KB）\n\n" : "") + payload.text;
-      } catch (err) { view.textContent = `读取失败：${err.message}`; }
+      } catch (err) {
+        if (!current()) return;
+        view.textContent = `读取失败：${err.message}`;
+      }
       view.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }));
 }
@@ -1046,29 +1100,33 @@ function viewQaShell() {
 const QA_PAGE = 200;
 
 function bindQa() {
-  const trigger = () => {
-    // 换筛选条件必须回到第一页，否则会停在一个超出新结果集的 offset 上，
-    // 看起来像「没有匹配的问题」。
+  const query = $("qaQ");
+  let timer;
+  const trigger = (delay = 0) => {
+    clearTimeout(timer);
+    requests.delete("qa");
     qaOffset = 0;
-    qaFilter = { severity: $("qaSev").value, code: $("qaCode").value, q: $("qaQ").value };
-    loadQa();
+    qaFilter = { severity: $("qaSev").value, code: $("qaCode").value, q: query.value };
+    if (delay) timer = setTimeout(() => { if (query.isConnected) loadQa(); }, delay);
+    else loadQa();
   };
-  $("qaSev").value = qaFilter.severity; $("qaCode").value = qaFilter.code; $("qaQ").value = qaFilter.q;
-  $("qaSev").addEventListener("change", trigger);
-  $("qaCode").addEventListener("change", trigger);
-  let timer; $("qaQ").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(trigger, 250); });
+  $("qaSev").value = qaFilter.severity; $("qaCode").value = qaFilter.code; query.value = qaFilter.q;
+  for (const id of ["qaSev", "qaCode"]) $(id).addEventListener("change", () => trigger());
+  query.addEventListener("input", () => trigger(250));
 }
 
 async function loadQa() {
-  const qs = new URLSearchParams();
-  if (qaFilter.severity) qs.set("severity", qaFilter.severity);
-  if (qaFilter.code) qs.set("code", qaFilter.code);
-  if (qaFilter.q) qs.set("q", qaFilter.q);
-  // 服务端一直支持 limit/offset，前端从来没传过 —— 真机 2936 条里第 201 条
-  // 之后在 UI 上根本够不着，而且页脚还写着「用筛选缩小范围」，像是设计如此。
-  qs.set("limit", String(QA_PAGE));
-  qs.set("offset", String(qaOffset));
-  const payload = await api(`/api/runs/${encodeURIComponent(selectedRun)}/qa?${qs}`);
+  const current = latestRequest("qa", $("qaBody"));
+  const qs = new URLSearchParams({ limit: QA_PAGE, offset: qaOffset });
+  for (const [key, value] of Object.entries(qaFilter)) if (value) qs.set(key, value);
+  let payload;
+  try {
+    payload = await api(`/api/runs/${encodeURIComponent(selectedRun)}/qa?${qs}`);
+  } catch (err) {
+    if (current()) $("qaBody").textContent = err.message;
+    return;
+  }
+  if (!current()) return;
   if (!payload.available) { $("qaBody").innerHTML = unavailable(payload); $("qaCount").textContent = ""; return; }
   $("qaCount").textContent = `${num(payload.total)} 条`;
   if (!payload.issues.length) {
@@ -1120,32 +1178,38 @@ function bindQaPager(payload) {
 /* ----------------------------------------------------------------- review */
 
 let review = { view: "glossary", session: null, rows: [], selected: null, detail: null,
-               busy: false };
+               busy: false, edits: 0 };
+
+$("tabBody").addEventListener("input", () => {
+  if (activeTab === "review") review.edits++;
+});
 
 function reviewApi(path, params) {
   const qs = new URLSearchParams(params || {});
   return api(`/api/runs/${encodeURIComponent(selectedRun)}/review/${path}?${qs}`);
 }
 
-async function renderReview() {
+async function renderReview(current) {
   const body = $("tabBody");
+  body.innerHTML = `<div class="empty">载入中…</div>`;
   try {
-    review.session = await reviewApi("session");
+    const session = await reviewApi("session");
+    if (!current()) return;
+    if (!session.available) { body.innerHTML = unavailable(session); return; }
+    review.session = session;
+    body.innerHTML = reviewShell();
+    bindReviewShell();
+    await loadReviewQueue();
   } catch (err) {
-    body.innerHTML = `<div class="empty">审查视图不可用：${esc(err.message)}</div>`;
-    return;
+    if (current()) body.innerHTML = `<div class="empty">审查视图不可用：${esc(err.message)}</div>`;
   }
-  if (!review.session.available) { body.innerHTML = unavailable(review.session); return; }
-  body.innerHTML = reviewShell();
-  bindReviewShell();
-  await loadReviewQueue();
 }
 
 function reviewShell() {
   const c = review.session.counters;
   const inheritedVersion = detail.task?.version
     || detail.artifact?.metadata?.release?.version
-    || initial.project.game_version
+    || overview.project.game_version
     || "";
   const views = [
     ["glossary", `术语 ${num(c.glossary_clusters)} 个决策`],
@@ -1183,6 +1247,7 @@ function reviewShell() {
       ${views.map(([k, label]) =>
         `<button class="secondary" data-rview="${k}" ${k === review.view ? 'aria-selected="true"' : ""}
           >${esc(label)}</button>`).join("")}
+      ${dashboard.recovery?.tab() || ""}
       <span class="grow"></span>
       <span class="chip" id="reviewCounters"></span>
     </div>
@@ -1197,7 +1262,8 @@ function reviewShell() {
 function bindReviewShell() {
   document.querySelectorAll("[data-rview]").forEach((b) =>
     b.addEventListener("click", async () => {
-      review.view = b.dataset.rview; review.selected = null; review.detail = null;
+      if (review.view === b.dataset.rview && review.rows.length) return;
+      review.view = b.dataset.rview;
       document.querySelectorAll("[data-rview]").forEach((o) =>
         o.setAttribute("aria-selected", String(o.dataset.rview === review.view)));
       await loadReviewQueue();
@@ -1207,11 +1273,10 @@ function bindReviewShell() {
 }
 
 async function launchRebuild() {
-  const button = $("launchRebuild"), message = $("rebuildMsg");
+  const button = $("launchRebuild"), status = $("rebuildMsg");
   const parentRunId = selectedRun;
   button.disabled = true;
-  message.className = "chip warn";
-  message.textContent = "正在创建子运行…";
+  message(status, "warn", "正在创建子运行…");
   try {
     const task = await postApi("/api/tasks/rebuild", {
       parent_run_id: parentRunId,
@@ -1219,16 +1284,10 @@ async function launchRebuild() {
       version: $("rebuildVersion").value.trim(),
       mode: $("rebuildMode").value,
     });
-    message.className = "chip ok";
-    message.textContent = `子运行 ${task.run_id} 已入队，目标版本 ${task.version}`;
-    tasks = (await api("/api/tasks")).tasks;
-    renderTaskStatus();
-    activeTab = "live";
-    await refresh();
-    await selectRun(task.run_id);
+    message(status, "ok", `子运行 ${task.run_id} 已入队，目标版本 ${task.version}`);
+    if (button.isConnected) await openQueuedRun(task.run_id);
   } catch (err) {
-    message.className = "chip err";
-    message.textContent = err.message;
+    message(status, "err", err.message);
     button.disabled = false;
   }
 }
@@ -1250,10 +1309,43 @@ function reviewNote(text, kind) {
 async function loadReviewQueue() {
   const box = $("reviewQueue");
   if (!box) return;
-  box.innerHTML = `<div class="empty">载入中…</div>`;
+  const current = latestRequest("queue", box), view = review.view;
+  requests.delete("row");
+  review.selected = review.detail = null;
+  review.rows = [];
+  dashboard.workflow?.resetDraft();
+  $("reviewKeys").textContent = $("reviewDetail").textContent = "";
+  box.innerHTML = `<div class="empty">${view === "recovery" ? "载入变更历史…" : "载入中…"}</div>`;
+  const [path, params, key] = {
+    glossary: ["glossary", undefined, "clusters"],
+    groups: ["groups", { limit: 200 }, "groups"],
+    recovery: ["recovery", { action: "unify", limit: 100 }, "operations"],
+  }[view] || ["units", { code: view, limit: 200 }, "units"];
+  try {
+    const payload = await reviewApi(path, params);
+    if (!current()) return;
+    review.rows = payload[key] || [];
+    renderReviewRows(box);
+  } catch (err) {
+    if (!current()) return;
+    box.innerHTML = `<div class="empty">${view === "recovery" ? "读取变更历史失败：" : ""}${esc(err.message)}</div>`;
+    $("reviewDetail").innerHTML = `<div class="empty">请刷新后重试</div>`;
+    return;
+  }
+  box.querySelectorAll(".qitem").forEach((el) =>
+    el.addEventListener("click", () => {
+      const index = Number(el.dataset.idx);
+      if (review.selected !== index) selectReviewRow(index);
+    }));
+  if (review.rows.length) await selectReviewRow(0);
+  else $("reviewDetail").innerHTML = `<div class="empty">${view === "recovery" ? "没有可恢复操作" : "这个队列是空的"}</div>`;
+  if (current() && !review.rows.length) dashboard.workflow?.decorateActions();
+}
+
+function renderReviewRows(box) {
   const c = review.session.counters;
+  if (review.view === "recovery") return dashboard.recovery.renderRows(box);
   if (review.view === "glossary") {
-    review.rows = (await reviewApi("glossary")).clusters;
     box.innerHTML = review.rows.length ? review.rows.map((x, i) => `
       <div class="qitem" data-idx="${i}" ${i === 0 ? 'aria-selected="true"' : ""}>
         <div class="mono">${esc(x.source_term)} → ${esc(x.required_target)}</div>
@@ -1264,7 +1356,6 @@ async function loadReviewQueue() {
       `本队列把 <b>${num(c.glossary_violations)}</b> 条违规压成 <b>${num(review.rows.length)}</b>`
       + ` 个术语决策。<b>这是唯一能解发布阻断的队列。</b>`;
   } else if (review.view === "groups") {
-    review.rows = (await reviewApi("groups", { limit: 200 })).groups;
     box.innerHTML = review.rows.length ? review.rows.map((g, i) => `
       <div class="qitem${g.resolved ? " done" : ""}" data-idx="${i}" ${i === 0 ? 'aria-selected="true"' : ""}>
         <div class="src">${esc(g.source.slice(0, 90))}</div>
@@ -1293,7 +1384,6 @@ async function loadReviewQueue() {
       + `<span style="color:var(--warn)">${esc(review.session.notes.same_source)}</span>`;
     $("syncMajorities")?.addEventListener("click", syncMajorities);
   } else {
-    review.rows = (await reviewApi("units", { code: review.view, limit: 200 })).units;
     const doneCount = review.rows.filter((u) => u.resolved).length;
     box.innerHTML = review.rows.length ? review.rows.map((u, i) => `
       <div class="qitem${u.resolved ? " done" : ""}" data-idx="${i}" ${i === 0 ? 'aria-selected="true"' : ""}>
@@ -1306,25 +1396,15 @@ async function loadReviewQueue() {
       `已修复 <b>${num(doneCount)}</b>/${num(review.rows.length)} 条，已修复的排在列表底部。<br>`
       + `本地重新校验不调用模型，也不产生费用。`;
   }
-  box.querySelectorAll(".qitem").forEach((el) =>
-    el.addEventListener("click", () => selectReviewRow(Number(el.dataset.idx))));
-  if (review.rows.length) await selectReviewRow(0);
-  else $("reviewDetail").innerHTML = `<div class="empty">这个队列是空的</div>`;
 }
 
 async function syncMajorities() {
   const reason = $("majorityReason").value.trim();
   if (!reason) { reviewNote("请填写批量同步理由 —— 每个组的决策都会进入审计日志。", "warn"); return; }
-  const button = $("syncMajorities"), message = $("majorityMsg");
+  const button = $("syncMajorities");
   button.disabled = true;
-  message.className = "chip warn";
-  message.textContent = "正在同步…";
-  try {
-    const result = await postApi("/api/review/unify-majorities", {
-      run_id: selectedRun,
-      reason,
-      expected_log_revision: review.session.log_revision,
-    });
+  message($("majorityMsg"), "warn", "正在同步…");
+  await runReviewAction("/api/review/unify-majorities", { reason }, (result) => {
     const complete = result.groups_incomplete === 0;
     reviewNote(
       `多数派同步：完成 ${result.groups_completed}/${result.groups_eligible} 个可判定组，`
@@ -1333,44 +1413,50 @@ async function syncMajorities() {
         + (complete ? "" : " 存在受保护或校验失败的组，请逐组查看。"),
       complete ? "ok" : "warn",
     );
-    review.session = await reviewApi("session");
-    await loadReviewQueue();
-  } catch (err) {
-    message.className = "chip err";
-    message.textContent = err.message;
-    button.disabled = false;
-  }
+  }, (err) => message($("majorityMsg"), "err", err.message));
+  button.disabled = false;
 }
 
 async function selectReviewRow(index) {
+  const row = review.rows[index], panel = $("reviewDetail");
+  if (!row || !panel) return;
+  const current = latestRequest("row", panel);
   review.selected = index;
+  review.detail = null;
+  dashboard.workflow?.resetDraft();
   document.querySelectorAll("#reviewQueue .qitem").forEach((el) =>
     el.setAttribute("aria-selected", String(Number(el.dataset.idx) === index)));
-  const row = review.rows[index];
-  if (!row) return;
-  if (review.view === "glossary") { await renderClusterDetail(row); return; }
-  const identity = review.view === "groups"
-    ? row.members[0].stable_identity : row.stable_identity;
-  review.detail = await reviewApi("unit", { stable_identity: identity });
-  if (review.view === "groups") renderGroupDetail(row);
-  else renderUnitDetail(review.detail);
-}
-
-function highlight(text, spans, cls) {
-  if (!spans || !spans.length) return esc(text);
-  let out = "", cursor = 0;
-  for (const span of spans) {
-    if (span.start < cursor) continue;
-    out += esc(text.slice(cursor, span.start));
-    out += `<mark class="${cls}">${esc(text.slice(span.start, span.end))}</mark>`;
-    cursor = span.end;
+  panel.innerHTML = `<div class="empty">载入中…</div>`;
+  try {
+    if (review.view === "recovery") return dashboard.recovery.renderDetail(row);
+    if (review.view === "glossary") return await renderClusterDetail(row, current);
+    const group = review.view === "groups";
+    const stable_identity = (group ? row.members[0] : row).stable_identity;
+    const unit = await reviewApi("unit", { stable_identity });
+    if (!current()) return;
+    review.detail = unit;
+    if (group) {
+      renderGroupDetail(row);
+      dashboard.recovery?.preview(row);
+    } else renderUnitDetail(unit);
+  } catch (err) {
+    if (current()) {
+      review.selected = null;
+      panel.textContent = err.message;
+    }
+  } finally {
+    if (current()) dashboard.workflow?.decorateActions();
   }
-  return out + esc(text.slice(cursor));
 }
 
 function visibleBreaks(text) {
   return esc(text).replace(/\r\n|\r|\n/g, (value) =>
     `<span class="newline-marker" title="${value === "\r\n" ? "CRLF" : value === "\r" ? "CR" : "LF"}">↵</span>\n`);
+}
+
+function recoveryText(value, emptyLabel) {
+  return value == null ? `<span class="muted">${esc(emptyLabel)}</span>`
+    : `<span class="visible-text">${visibleBreaks(String(value))}</span>`;
 }
 
 function highlightVisible(text, spans, cls) {
@@ -1389,7 +1475,18 @@ function lineBreakCount(text) {
   return (String(text || "").match(/\r\n|\r|\n/g) || []).length;
 }
 
-async function renderClusterDetail(cluster) {
+async function recheck(output, edits, scope) {
+  const revision = review.edits;
+  const current = () => output.isConnected && revision === review.edits;
+  try {
+    const result = await postApi("/api/review/recheck", { run_id: selectedRun, edits, scope });
+    if (current()) return result;
+  } catch (err) {
+    if (current()) output.textContent = err.message;
+  }
+}
+
+async function renderClusterDetail(cluster, current) {
   const firstFile = (cluster.files || [])[0] || "";
   let clusterUnits = [];
   try {
@@ -1397,8 +1494,9 @@ async function renderClusterDetail(cluster) {
       cluster_id: cluster.cluster_id,
     })).units || [];
   } catch (err) {
-    reviewNote(err.message, "err");
+    if (current()) reviewNote(err.message, "err");
   }
+  if (!current()) return;
   $("reviewDetail").innerHTML = `
     <h3 style="margin:0 0 10px;font-size:14px">${esc(cluster.source_term)} → ${esc(cluster.required_target)}</h3>
     <dl class="kv">
@@ -1448,16 +1546,18 @@ async function renderClusterDetail(cluster) {
       <span class="muted">只修改当前术语的 exclude_scope；旧 QA 报告保持不变，需增量重建后才有权威结论。</span>
     </div>
     <div id="clusterResult"></div>`;
+  const field = (kind, id) => document.querySelector(`[data-cluster-${kind}="${CSS.escape(id)}"]`);
+  function clusterEdits(changedOnly) {
+    const edits = Object.create(null);
+    for (const unit of clusterUnits) {
+      const value = field("text", unit.stable_identity).value;
+      if (!changedOnly || value !== (unit.current_translation || "")) edits[unit.stable_identity] = value;
+    }
+    return edits;
+  }
   $("clusterRecheck").addEventListener("click", async () => {
-    const edits = {};
-    clusterUnits.forEach((unit) => {
-      edits[unit.stable_identity] = document.querySelector(
-        `[data-cluster-text="${CSS.escape(unit.stable_identity)}"]`
-      )?.value || "";
-    });
-    const result = await postApi("/api/review/recheck", {
-      run_id: selectedRun, edits, scope: `cluster:${cluster.cluster_id}`,
-    });
+    const result = await recheck($("clusterResult"), clusterEdits(false), `cluster:${cluster.cluster_id}`);
+    if (!result) return;
     const remaining = result.verdicts.filter((v) => v.remaining.includes("glossary_violation"));
     $("clusterResult").innerHTML = `<div class="note">
       重判 ${num(result.verdicts.length)} 条，仍违规 <b>${num(remaining.length)}</b> 条。
@@ -1465,44 +1565,24 @@ async function renderClusterDetail(cluster) {
   });
   document.querySelectorAll("[data-cluster-check]").forEach((button) =>
     button.addEventListener("click", async () => {
-      const identity = button.dataset.clusterCheck;
-      const text = document.querySelector(
-        `[data-cluster-text="${CSS.escape(identity)}"]`
-      ).value;
-      try {
-        const result = await postApi("/api/review/recheck", {
-          run_id: selectedRun, edits: { [identity]: text },
-        });
-        const verdict = result.verdicts[0] || { fixed: [], remaining: [], introduced: [] };
-        document.querySelector(`[data-cluster-result="${CSS.escape(identity)}"]`).textContent =
-          `已消解 ${verdict.fixed.join(", ") || "—"}；仍有 ${verdict.remaining.join(", ") || "—"}`
-          + `；新增 ${verdict.introduced.join(", ") || "—"}`;
-      } catch (err) {
-        document.querySelector(`[data-cluster-result="${CSS.escape(identity)}"]`).textContent = err.message;
-      }
+      const id = button.dataset.clusterCheck, output = field("result", id);
+      const result = await recheck(output, { [id]: field("text", id).value });
+      if (!result) return;
+      const verdict = result.verdicts[0] || { fixed: [], remaining: [], introduced: [] };
+      output.textContent = `已消解 ${verdict.fixed.join(", ") || "—"}；仍有 ${verdict.remaining.join(", ") || "—"}`
+        + `；新增 ${verdict.introduced.join(", ") || "—"}`;
     }));
   $("clusterCommitChanged").addEventListener("click", async () => {
     const reason = $("clusterCommitReason").value.trim();
     if (!reason) { reviewNote("请填写修改理由 —— 它会进入决策日志。", "warn"); return; }
-    const edits = {};
-    clusterUnits.forEach((unit) => {
-      const value = document.querySelector(
-        `[data-cluster-text="${CSS.escape(unit.stable_identity)}"]`
-      ).value;
-      if (value !== (unit.current_translation || "")) edits[unit.stable_identity] = value;
-    });
+    const edits = clusterEdits(true);
     if (!Object.keys(edits).length) {
       reviewNote("没有检测到译文修改。", "warn"); return;
     }
     if (Object.keys(edits).length > 100) {
       reviewNote("一次最多落表 100 条，请分批修改提交。", "warn"); return;
     }
-    await runReviewAction(() => postApi("/api/review/commit", {
-      run_id: selectedRun,
-      edits,
-      reason,
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/commit", { edits, reason });
   });
   $("clusterExclude").addEventListener("click", async () => {
     const path = $("clusterExcludePath").value.trim();
@@ -1511,13 +1591,7 @@ async function renderClusterDetail(cluster) {
       reviewNote("请填写排除路径与理由。", "warn");
       return;
     }
-    await runReviewAction(() => postApi("/api/review/glossary-exclude", {
-      run_id: selectedRun,
-      cluster_id: cluster.cluster_id,
-      path_glob: path,
-      reason,
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/glossary-exclude", { cluster_id: cluster.cluster_id, path_glob: path, reason });
   });
 }
 
@@ -1557,10 +1631,7 @@ function renderGroupDetail(group) {
   const unify = async (text) => {
     const reason = $("groupReason").value.trim();
     if (!reason) { reviewNote("请填写定稿理由 —— 它会进决策日志。", "warn"); return; }
-    await runReviewAction(() => postApi("/api/review/unify", {
-      run_id: selectedRun, group_id: group.group_id, translation: text, reason,
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/unify", { group_id: group.group_id, translation: text, reason });
   };
   document.querySelectorAll("[data-unify]").forEach((b) =>
     b.addEventListener("click", () => unify(group.variants[Number(b.dataset.unify)].translation)));
@@ -1607,9 +1678,8 @@ function renderUnitDetail(unit) {
       `换行数量：源文 ${lineBreakCount(unit.source_text)} · 译文 ${lineBreakCount($("unitText").value)}`;
   });
   $("unitCheck").addEventListener("click", async () => {
-    const result = await postApi("/api/review/recheck", {
-      run_id: selectedRun, edits: { [unit.stable_identity]: $("unitText").value },
-    });
+    const result = await recheck($("unitResult"), { [unit.stable_identity]: $("unitText").value });
+    if (!result) return;
     const v = result.verdicts[0] || { fixed: [], remaining: [], introduced: [] };
     $("unitResult").innerHTML = `<div class="note">
       已消解 <b>${esc(v.fixed.join(", ") || "—")}</b> · 仍存在 <b>${esc(v.remaining.join(", ") || "—")}</b>
@@ -1621,31 +1691,29 @@ function renderUnitDetail(unit) {
   $("unitCommit").addEventListener("click", async () => {
     const reason = $("unitReason").value.trim();
     if (!reason) { reviewNote("请填写修改理由 —— 它会进决策日志。", "warn"); return; }
-    await runReviewAction(() => postApi("/api/review/commit", {
-      run_id: selectedRun, reason,
-      edits: { [unit.stable_identity]: $("unitText").value },
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/commit", { reason, edits: { [unit.stable_identity]: $("unitText").value } });
   });
   $("unitDraft").addEventListener("click", () =>
     markReview(unit.stable_identity, "draft", $("unitText").value));
 }
 
-async function markReview(targetId, action, translation) {
-  await runReviewAction(() => postApi("/api/review/decisions", {
-    run_id: selectedRun,
-    items: [{ target_id: targetId, action, translation }],
-    expected_log_revision: review.session.log_revision,
-  }));
+function markReview(targetId, action, translation) {
+  return runReviewAction("/api/review/decisions", { items: [{ target_id: targetId, action, translation }] });
 }
 
-async function runReviewAction(fn) {
+async function runReviewAction(path, payload, report, fail) {
   if (review.busy) return;
+  const { session, edits } = review, row = requests.get("row");
+  const current = () => review.session === session && requests.get("row") === row;
   review.busy = true;
   try {
-    const result = await fn();
+    const result = await postApi(path, {
+      ...payload, run_id: selectedRun, expected_log_revision: session.log_revision,
+    });
+    if (!current()) return;
     // written < requested 一律按错误呈现，绝不显示「已落表」。
-    if (result.complete === false) {
+    if (report) report(result);
+    else if (result.complete === false) {
       const blocked = (result.guarded || []).map((g) => g.reason).join("；");
       reviewNote(`只写入 ${result.written}/${result.requested} 条，未完成。${blocked}`, "err");
     } else if (typeof result.written === "number") {
@@ -1653,22 +1721,31 @@ async function runReviewAction(fn) {
     } else {
       reviewNote("已记录。", "ok");
     }
-    review.session = await reviewApi("session");
+    // Keep the revision from our own write, even if the user has continued typing.
+    if (result.log_revision) session.log_revision = result.log_revision;
+    if (edits !== review.edits) return;
+    const updated = await reviewApi("session");
+    if (!current() || edits !== review.edits) return;
+    review.session = updated;
     updateReviewCounters();
     await loadReviewQueue();
   } catch (err) {
-    reviewNote(err.message, "err");
+    if (!current()) return;
+    if (fail) fail(err);
+    else reviewNote(err.message, "err");
   } finally {
     review.busy = false;
   }
 }
 
 document.addEventListener("keydown", (event) => {
-  if (activeTab !== "review" || review.view !== "groups") return;
+  if (document.body.dataset.view !== "run" || activeTab !== "review" || review.view !== "groups") return;
   if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) return;
   const index = review.selected ?? 0;
-  if (event.key === "j") selectReviewRow(Math.min(index + 1, review.rows.length - 1));
-  else if (event.key === "k") selectReviewRow(Math.max(index - 1, 0));
+  if (event.key === "j" || event.key === "k") {
+    const next = index + (event.key === "j" ? 1 : -1);
+    document.querySelector(`#reviewQueue [data-idx="${next}"]`)?.click();
+  }
   else if (event.key === "s") $("groupSkip")?.click();
   else if (event.key === "d") $("groupDefer")?.click();
   else if (/^[1-9]$/.test(event.key)) document.querySelector(`[data-unify="${Number(event.key) - 1}"]`)?.click();
@@ -1745,35 +1822,39 @@ function renderHeader() {
     ? (tm.authoritative ? "TM 已是权威源" : "TM 影子库（非权威）") : "TM 未创建";
 }
 
-async function refresh(initial = null) {
-  const variant = selectedVariant;
+async function refresh(initial = null, includeDetail = true) {
+  const current = latestRequest("refresh");
   try {
     const [summary, runData, taskData] = await Promise.all([
       initial || api("/api/overview"), api("/api/runs"), api("/api/tasks"),
     ]);
-    if (variant !== selectedVariant) return;
+    if (!current()) return;
     overview = summary;
     renderHeader(); renderTm();
     runs = runData.runs;
     tasks = taskData.tasks;
     renderTaskStatus();
-    if (!selectedRun && runs.length) { await selectRun(runs[0].run_id, false); }
+    if (!selectedRun && runs.length) await selectRun(runs[0].run_id, false);
+    else if (selectedRun && !detail && !requests.has("run")) await selectRun(selectedRun, false);
     else {
       renderRuns();
-      if (selectedRun) {
-        const id = selectedRun;
-        const result = await api(`/api/runs/${encodeURIComponent(id)}`);
-        if (variant !== selectedVariant || id !== selectedRun) return;
+      if (includeDetail && selectedRun && detail) {
+        const run = requests.get("run");
+        const result = await api(`/api/runs/${encodeURIComponent(selectedRun)}`);
+        if (!current() || run !== requests.get("run")) return;
         detail = result;
         // 审查视图不随轮询重绘：里面有未提交的编辑与光标位置。
         if (TAB_REBUILD[activeTab] !== false) await renderTab();
         else updateReviewCounters();
       }
     }
+    if (!current()) return;
     renderPipeline();
     $("clock").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN");
   } catch (err) {
-    $("clock").textContent = "刷新失败：" + err.message;
+    if (current()) $("clock").textContent = "刷新失败：" + err.message;
+  } finally {
+    if (current()) requests.delete("refresh");
   }
 }
 
@@ -1793,7 +1874,9 @@ Promise.all([api("/api/task-profiles"), api("/api/overview")]).then(([profiles, 
   }
   refresh(initial);
 }).catch((err) => { $("clock").textContent = "初始化失败：" + err.message; });
-setInterval(() => { if ($("autoRefresh").checked) refresh(); }, 5000);
+setInterval(() => {
+  if (overview && $("autoRefresh").checked && !requests.has("refresh")) refresh();
+}, 5000);
 </script>
 </body>
 </html>

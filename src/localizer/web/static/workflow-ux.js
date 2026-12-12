@@ -3,13 +3,6 @@
 
   const RUN_STAGE_KEYS = new Set(["scan", "extract", "tm_lookup", "translate"]);
   const VALIDATE_STAGE_KEYS = new Set(["qa", "gate"]);
-  const MUTATION_SELECTOR = [
-    "#saveProfile", "#preflightTask", "#launchTask", "#confirmPreflightStale",
-    "#confirmRunStale", "#launchRebuild", "#publishRelease", "#syncMajorities",
-    "#clusterCommitChanged", "#clusterExclude", "#groupCustomApply", "#groupSkip",
-    "#groupDefer", "#unitCommit", "#unitDraft", "[data-unify]",
-    "[data-cluster-check]", "#clusterRecheck", "#unitCheck"
-  ].join(",");
   const CONTROL_SCOPE = {
     saveProfile: "本地任务预设",
     preflightTask: "只读任务计划",
@@ -28,8 +21,13 @@
     unitDraft: "当前审查草稿"
   };
 
+  const MUTATION_SELECTOR = [
+    ...Object.keys(CONTROL_SCOPE).map(id => "#" + id),
+    "[data-unify]", "[data-cluster-check]", "#clusterRecheck", "#unitCheck",
+    "#groupIntentionalVariant", "#recoveryApply", "#historyApplyRevert"
+  ].join(",");
   let reviewDirty = false;
-  let busyControls = new Set();
+  let pendingControl;
 
   function workflowRecommendation(snapshot) {
     if (!snapshot.hasRun) {
@@ -239,10 +237,9 @@
     return node;
   }
 
-  function renderWorkflowContext() {
+  function renderWorkflowContext(state = snapshot()) {
     const node = ensureContext();
     if (!node) return;
-    const state = snapshot();
     const next = workflowRecommendation(state);
     const mode = detail?.task?.mode || (selectedRun ? "—" : $("taskMode")?.value || "—");
     const identity = state.hasRun
@@ -271,10 +268,10 @@
     $("workflowNextAction")?.addEventListener("click", () => executeRecommendation(next));
   }
 
-  function renderJourney() {
+  function renderJourney(state) {
     const pipeline = $("pipeline");
     if (!pipeline) return;
-    const steps = stepStates(snapshot());
+    const steps = stepStates(state);
     pipeline.innerHTML = steps.map(([key, label, status], index) => {
       const badge = status === "done" ? "✓" : status === "running" ? "▶" : status === "blocked" ? "✕" : status === "not-applicable" ? "—" : "";
       const current = ["ready", "running", "blocked"].includes(status) ? ' aria-current="step"' : "";
@@ -346,18 +343,15 @@
 
   function decorateTabs() {
     const tabs = $("tabs");
-    if (!tabs) return;
+    if (!tabs || tabs.querySelector(".tab-group-label")) return;
     tabs.setAttribute("role", "tablist");
     tabs.setAttribute("aria-label", "运行工作流视图");
     const buttons = [...tabs.querySelectorAll("button[data-tab]")];
     const byKey = new Map(buttons.map((button) => [button.dataset.tab, button]));
-    let groupLabel = tabs.querySelector(".tab-group-label");
-    if (!groupLabel) {
-      groupLabel = document.createElement("span");
-      groupLabel.className = "tab-group-label";
-      groupLabel.textContent = "工作流";
-      tabs.insertBefore(groupLabel, tabs.firstChild);
-    }
+    const groupLabel = document.createElement("span");
+    groupLabel.className = "tab-group-label";
+    groupLabel.textContent = "工作流";
+    tabs.insertBefore(groupLabel, tabs.firstChild);
     for (const key of ["summary", "live", "qa", "review", "artifact", "batches", "files"]) {
       const button = byKey.get(key);
       if (button) tabs.appendChild(button);
@@ -407,16 +401,14 @@
   }
 
   function applyControlScopes() {
-    for (const [id, scope] of Object.entries(CONTROL_SCOPE)) {
-      const button = $(id);
-      if (!button) continue;
-      button.dataset.uxScope = scope;
-      button.setAttribute("aria-description", localized(`影响对象：${scope}`));
+    function describe(button, scope) {
+      if (!button) return;
+      if (button.dataset.uxScope !== scope) button.dataset.uxScope = scope;
+      const text = localized(`影响对象：${scope}`);
+      if (button.getAttribute("aria-description") !== text) button.setAttribute("aria-description", text);
     }
-    document.querySelectorAll("[data-unify]").forEach((button) => {
-      button.dataset.uxScope = "当前同源多译组的全部 TM 坐标";
-      button.setAttribute("aria-description", localized(`影响对象：${button.dataset.uxScope}`));
-    });
+    for (const [id, scope] of Object.entries(CONTROL_SCOPE)) describe($(id), scope);
+    document.querySelectorAll("[data-unify]").forEach(button => describe(button, "当前同源多译组的全部 TM 坐标"));
   }
 
   function syncPrepareControls() {
@@ -450,7 +442,6 @@
     if (stale && currentPreflight?.stale_formal?.count) {
       stale.textContent = `备份 TM 并退休 ${currentPreflight.stale_formal.count} 条过期记录`;
     }
-    applyControlScopes();
   }
 
   function decorateDynamicActions() {
@@ -458,7 +449,6 @@
     const count = detail?.task?.confirmation?.count;
     if (confirmRun && count) confirmRun.textContent = `备份 TM、退休 ${count} 条并继续原任务`;
     if ($("launchRebuild")) $("launchRebuild").textContent = "创建重建子运行";
-    if ($("publishRelease")) $("publishRelease").textContent = "发布到已配置目标";
     if ($("syncMajorities")) $("syncMajorities").textContent = "按多数派批量落表";
     if ($("unitDraft")) {
       $("unitDraft").textContent = "保存草稿（不改 TM 权威）";
@@ -469,7 +459,8 @@
     if ($("clusterExclude")) $("clusterExclude").textContent = "按路径排除术语规则";
 
     const publish = $("publishRelease"), message = $("publishMessage");
-    if (publish?.disabled && message) {
+    if (publish && !publish.dataset.receipt) publish.textContent = "发布到已配置目标";
+    if (publish?.disabled && !publish.dataset.receipt && !publish.dataset.uxBusy && message) {
       const reason = detail?.artifact?.quality_gate_passed === false
         ? "QualityGate 未通过，不能发布。"
         : "正式制品不存在，不能发布。";
@@ -481,10 +472,9 @@
   }
 
   function refreshUx() {
-    renderWorkflowContext();
-    renderJourney();
-    decorateTabs();
-    decorateRuns();
+    const state = snapshot();
+    renderWorkflowContext(state);
+    renderJourney(state);
     syncPrepareControls();
     decorateDynamicActions();
     syncAutoRefresh();
@@ -493,36 +483,30 @@
   function installNavigationGuards() {
     // Hiding a view preserves its DOM. Replacing the run or switching resource
     // roots would discard the editor, so ask before those changes.
-    $("launchTask")?.addEventListener("click", (event) => {
-      if (!guardReviewNavigation()) {
-        event.preventDefault(); event.stopImmediatePropagation();
-      }
-    }, true);
-    $("taskVariant")?.addEventListener("change", (event) => {
-      if (!guardReviewNavigation()) {
-        event.target.value = selectedVariant; event.stopImmediatePropagation();
-      }
+    function guard(event, changing, restore) {
+      if (!changing || guardReviewNavigation()) return;
+      if (restore !== undefined) event.target.value = restore;
+      event.preventDefault(); event.stopImmediatePropagation();
+    }
+    $("launchTask")?.addEventListener("click", event => guard(event, true), true);
+    $("taskVariant")?.addEventListener("change", event => guard(event, true, selectedVariant), true);
+    $("taskProfile")?.addEventListener("change", event => {
+      const target = taskProfiles.find(profile => profile.id === event.target.value)?.variant;
+      guard(event, target && target !== selectedVariant, "");
     }, true);
     $("tabs")?.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-tab]");
-      if (!button || button.dataset.tab === activeTab) return;
-      if (!guardReviewNavigation()) {
-        event.preventDefault(); event.stopImmediatePropagation();
-      }
+      guard(event, button && button.dataset.tab !== activeTab);
     }, true);
     $("runlist")?.addEventListener("click", (event) => {
       const run = event.target.closest(".run[data-run]");
-      if (!run || run.dataset.run === selectedRun) return;
-      if (!guardReviewNavigation()) {
-        event.preventDefault(); event.stopImmediatePropagation();
-      }
+      guard(event, run && run.dataset.run !== selectedRun);
     }, true);
     $("tabBody")?.addEventListener("click", (event) => {
       const row = event.target.closest("#reviewQueue .qitem[data-idx]");
-      if (!row || Number(row.dataset.idx) === review.selected) return;
-      if (!guardReviewNavigation()) {
-        event.preventDefault(); event.stopImmediatePropagation();
-      }
+      const view = event.target.closest("[data-rview]");
+      guard(event, (row && Number(row.dataset.idx) !== review.selected)
+        || (view && view.dataset.rview !== review.view));
     }, true);
     $("pipeline")?.addEventListener("click", (event) => {
       const step = event.target.closest("[data-workflow-step]");
@@ -558,7 +542,9 @@
 
   function installReviewDirtyTracking() {
     $("tabBody")?.addEventListener("input", (event) => {
-      if (activeTab === "review" && event.target.matches("input,textarea,select")) reviewDirty = true;
+      if (activeTab === "review" && event.target.matches("input,textarea,select")) {
+        reviewDirty = true;
+      }
     }, true);
     window.addEventListener("beforeunload", (event) => {
       if (!reviewDirty) return;
@@ -567,11 +553,11 @@
   }
 
   function releaseBusyControl(button) {
+    if (pendingControl === button) pendingControl = null;
     if (!button?.isConnected) return;
     button.dataset.uxBusy = "false";
     button.removeAttribute("aria-busy");
     button.removeAttribute("data-ux-request-started");
-    busyControls.delete(button);
   }
 
   function installMutationContract() {
@@ -590,70 +576,38 @@
       }
       button.dataset.uxBusy = "true";
       button.setAttribute("aria-busy", "true");
-      busyControls.add(button);
+      pendingControl = button;
       setTimeout(() => {
         if (button.dataset.uxRequestStarted !== "true") releaseBusyControl(button);
       }, 0);
     }, true);
-
-    const legacyPostApi = postApi;
-    postApi = async function(path, payload) {
-      for (const button of busyControls) button.dataset.uxRequestStarted = "true";
-      try {
-        return await legacyPostApi(path, payload);
-      } finally {
-        setTimeout(() => {
-          for (const button of [...busyControls]) releaseBusyControl(button);
-          refreshUx();
-        }, 0);
-      }
-    };
   }
 
-  function wrapLegacyRenderers() {
-    renderPipeline = refreshUx;
-
-    const legacyTabs = renderTabs;
-    renderTabs = function() { legacyTabs(); decorateTabs(); };
-
-    const legacyRuns = renderRuns;
-    renderRuns = function() { legacyRuns(); decorateRuns(); };
-
-    const legacyTaskStatus = renderTaskStatus;
-    renderTaskStatus = function() { legacyTaskStatus(); renderWorkflowContext(); syncPrepareControls(); };
-
-    const legacyPreflight = renderPreflight;
-    renderPreflight = function() { legacyPreflight(); refreshUx(); };
-
-    const legacyInvalidate = invalidatePreflight;
-    invalidatePreflight = function() { legacyInvalidate(); refreshUx(); };
-
-    const legacyTab = renderTab;
-    renderTab = async function() {
-      const result = await legacyTab();
-      decorateDynamicActions(); renderWorkflowContext(); decorateTabs();
-      return result;
-    };
-
-    const legacyReview = renderReview;
-    renderReview = async function() {
-      const result = await legacyReview(); reviewDirty = false; decorateDynamicActions();
-      return result;
-    };
-
-    const legacyQueue = loadReviewQueue;
-    loadReviewQueue = async function() {
-      const result = await legacyQueue(); reviewDirty = false; decorateDynamicActions();
-      return result;
-    };
+  // Each POST owns only the control whose synchronous click handler started it.
+  function startAction() {
+    const button = pendingControl;
+    pendingControl = null;
+    if (!button) return;
+    button.dataset.uxRequestStarted = "true";
+    return () => setTimeout(() => { releaseBusyControl(button); refreshUx(); }, 0);
   }
+
+  if (window.LocalizerDashboard) window.LocalizerDashboard.workflow = {
+    startAction, refresh: refreshUx, decorateTabs, decorateRuns,
+    resetDraft() { reviewDirty = false; },
+    decorateActions: decorateDynamicActions,
+    onTab() {
+      if (activeTab !== "review") decorateDynamicActions();
+      renderWorkflowContext();
+    },
+  };
 
   installStyles();
-  ensureContext();
+  decorateTabs();
+  decorateRuns();
   installNavigationGuards();
   installReviewDirtyTracking();
   installMutationContract();
-  wrapLegacyRenderers();
   $("autoRefresh")?.addEventListener("change", syncAutoRefresh);
   refreshUx();
 
