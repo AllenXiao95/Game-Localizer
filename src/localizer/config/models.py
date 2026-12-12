@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional
 
 from pydantic import BaseModel, Field, PrivateAttr, root_validator, validator
 
@@ -498,6 +498,21 @@ class BuildSection(StrictModel):
         return values
 
 
+def _require_publish_fields(target_type: str, get: Callable[[str], Any]) -> None:
+    """Use the same requirements in schema validation and before reading credentials."""
+    required = {
+        "local": ("destination",),
+        "github_release": ("repository", "token_env"),  # tag defaults to release.slug
+        "alibaba_oss": ("endpoint", "bucket", "sts_token_url", "sts_token_env"),
+        "cloudflare_r2": ("bucket", "access_key_env", "secret_key_env"),
+    }
+    missing = [name for name in required.get(target_type, ()) if not get(name)]
+    if target_type == "cloudflare_r2" and not get("account_id") and not get("endpoint_url"):
+        missing.append("account_id or endpoint_url")
+    if missing:
+        raise ValueError(f"{target_type} publisher missing: " + ", ".join(missing))
+
+
 class PublishTargetSection(StrictModel):
     type: Literal["local", "github_release", "cloudflare_r2", "alibaba_oss"]
     destination: Optional[Path] = None
@@ -540,31 +555,7 @@ class PublishTargetSection(StrictModel):
 
     @root_validator(skip_on_failure=True)
     def require_fields_for_target(cls, values: dict) -> dict:
-        target_type = values.get("type")
-        required = {
-            "local": ("destination",),
-            # tag 为空时由正式制品中的 release.slug（例如 ru-v1.44.0.0）派生。
-            "github_release": ("repository", "token_env"),
-            "alibaba_oss": (
-                "endpoint",
-                "bucket",
-                "sts_token_url",
-                "sts_token_env",
-            ),
-        }.get(target_type, ())
-        missing = [name for name in required if not values.get(name)]
-        if target_type == "cloudflare_r2":
-            missing.extend(
-                name
-                for name in ("bucket", "access_key_env", "secret_key_env")
-                if not values.get(name)
-            )
-            if not values.get("account_id") and not values.get("endpoint_url"):
-                missing.append("account_id or endpoint_url")
-        if missing:
-            raise ValueError(
-                f"{target_type} publisher missing: " + ", ".join(missing)
-            )
+        _require_publish_fields(values.get("type"), values.get)
         return values
 
 
@@ -687,13 +678,9 @@ class ProjectConfig(StrictModel):
 
     def for_game_version(self, game_version: str) -> "ProjectConfig":
         """Return a task-local projection without mutating project.yaml."""
-        data = self.model_dump() if hasattr(self, "model_dump") else self.dict()
+        data = _model_data(self)
         data["project"]["game_version"] = game_version
-        projected = (
-            ProjectConfig.model_validate(data)
-            if hasattr(ProjectConfig, "model_validate")
-            else ProjectConfig.parse_obj(data)
-        )
+        projected = _validate_project_config(data)
         object.__setattr__(projected, "_active_variant", self.active_variant)
         return projected
 
@@ -714,7 +701,7 @@ class ProjectConfig(StrictModel):
         name = self.paths.resolve_variant(variant)
         if not name:
             return self
-        data = self.model_dump() if hasattr(self, "model_dump") else self.dict()
+        data = _model_data(self)
         data["paths"]["source"] = self.paths.sources[name]
         data["paths"]["workspace"] = self.paths.workspace / name
         data["paths"]["output"] = self.paths.output / name
@@ -722,14 +709,8 @@ class ProjectConfig(StrictModel):
         if release_override is not None:
             data["build"]["variant"] = release_override.variant
             if release_override.compatibility_env is not None:
-                data["build"]["compatibility_metadata"][
-                    "env"
-                ] = release_override.compatibility_env
-        projected = (
-            ProjectConfig.model_validate(data)
-            if hasattr(ProjectConfig, "model_validate")
-            else ProjectConfig.parse_obj(data)
-        )
+                data["build"]["compatibility_metadata"]["env"] = release_override.compatibility_env
+        projected = _validate_project_config(data)
         object.__setattr__(projected, "_active_variant", name)
         return projected
 
@@ -737,3 +718,14 @@ class ProjectConfig(StrictModel):
     def active_variant(self) -> str:
         """当前配置对应的变体名；单目录项目为空串。"""
         return getattr(self, "_active_variant", "")
+
+
+def _model_data(model: StrictModel) -> dict:
+    """Project settings support Pydantic 1 and 2."""
+    return model.model_dump() if hasattr(model, "model_dump") else model.dict()
+
+
+def _validate_project_config(data: Mapping[str, Any]) -> ProjectConfig:
+    if hasattr(ProjectConfig, "model_validate"):
+        return ProjectConfig.model_validate(data)
+    return ProjectConfig.parse_obj(data)

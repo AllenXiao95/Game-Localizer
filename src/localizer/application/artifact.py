@@ -70,9 +70,7 @@ class ReleaseBundle:
             project_id=raw["project_id"],
             mode=raw["mode"],
             quality_gate_passed=bool(raw["quality_gate_passed"]),
-            version=str(
-                release.get("version", raw.get("game_version", ""))
-            ),
+            version=str(release.get("version", raw.get("game_version", ""))),
             variant=str(release.get("variant", "")),
             release_slug=str(release.get("slug", "")),
             encryption=str(raw.get("artifact", {}).get("encryption", "none")),
@@ -161,6 +159,40 @@ def _lineage_lines(rebuild) -> list:
     return lines
 
 
+def _release_body(metrics: Mapping, scope: str, evidence_runs, metadata: Mapping) -> str:
+    def count(name: str) -> int:
+        return int(metrics.get(name, 0) or 0)
+
+    tokens = count("input_tokens") + count("output_tokens")
+    lines = [f"发布完成于 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]
+    contributing = scope == "contributing_run_execution"
+    if contributing:
+        lines.append(
+            "翻译执行证据：以下指标按贡献 Provider 运行聚合；"
+            "不代表最终制品的精确去重词条数或生命周期成本。"
+        )
+        if isinstance(evidence_runs, Sequence) and not isinstance(evidence_runs, (str, bytes)):
+            run_ids = {
+                str(item.get("run_id") or "").strip()
+                for item in evidence_runs if isinstance(item, Mapping)
+            }
+            run_ids.discard("")
+            if run_ids:
+                lines.append(f"贡献 Provider 运行: {len(run_ids)} 个")
+
+    lines.append(f"API 调用: {count('requests')} 次")
+    units = count("translation_units_total")
+    # Old manifests counted translated units. New ones count work across Provider runs.
+    lines.append(f"Provider 词条执行范围（累计）: {units} 条" if contributing else f"翻译条数: {units}")
+    files = count("translation_files_total")
+    if files:
+        lines.append(f"涉及翻译资源: {files} 个")
+    lines.append(f"消耗 token: {tokens}")
+    lines.extend(_batch_lines(metadata.get("batch_summary")))
+    lines.extend(_lineage_lines(metadata.get("rebuild")))
+    return "\n".join(lines)
+
+
 class ArtifactBuilder:
     def build_release(
         self,
@@ -238,10 +270,7 @@ class ArtifactBuilder:
             )
             AtomicIO.replace_file(temp, artifact)
         finally:
-            try:
-                temp.unlink()
-            except FileNotFoundError:
-                pass
+            temp.unlink(missing_ok=True)
         artifact_digest = sha256(artifact.read_bytes()).hexdigest()
         created_at = datetime.now(timezone.utc).isoformat()
         public_metadata = None
@@ -284,62 +313,9 @@ class ArtifactBuilder:
         metrics_scope = str(metadata.get("translation_metrics_scope") or "")
         evidence_runs = metadata.get("translation_evidence_runs")
         release_name = f"汉化自动发布 {release_timestamp}" if release_slug else ""
-        release_body = ""
-        if release_slug:
-            total_tokens = int(metrics.get("input_tokens", 0) or 0) + int(
-                metrics.get("output_tokens", 0) or 0
-            )
-            completed_line = f"发布完成于 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-            if metrics_scope == "contributing_run_execution":
-                contributing_run_ids = []
-                if isinstance(evidence_runs, Sequence) and not isinstance(
-                    evidence_runs, (str, bytes)
-                ):
-                    for item in evidence_runs:
-                        if not isinstance(item, Mapping):
-                            continue
-                        contributing_run_id = str(item.get("run_id") or "").strip()
-                        if (
-                            contributing_run_id
-                            and contributing_run_id not in contributing_run_ids
-                        ):
-                            contributing_run_ids.append(contributing_run_id)
-                body_lines = [
-                    completed_line,
-                    "翻译执行证据：以下指标按贡献 Provider 运行聚合；"
-                    "不代表最终制品的精确去重词条数或生命周期成本。",
-                ]
-                if contributing_run_ids:
-                    body_lines.append(
-                        f"贡献 Provider 运行: {len(contributing_run_ids)} 个"
-                    )
-                body_lines.extend(
-                    [
-                        f"API 调用: {int(metrics.get('requests', 0) or 0)} 次",
-                        "Provider 词条执行范围（累计）: "
-                        f"{int(metrics.get('translation_units_total', 0) or 0)} 条",
-                    ]
-                )
-            else:
-                # Older/third-party manifests may still use the historical metric meaning.
-                # Do not silently reinterpret those values as contributing-run evidence.
-                body_lines = [
-                    completed_line,
-                    f"API 调用: {int(metrics.get('requests', 0) or 0)} 次",
-                    f"翻译条数: {int(metrics.get('translation_units_total', 0) or 0)}",
-                ]
-            translation_files = int(metrics.get("translation_files_total", 0) or 0)
-            if translation_files:
-                # 这是贡献 Provider 执行涉及的资源集合，不宣称是 ZIP/artifact diff。
-                body_lines.append(f"涉及翻译资源: {translation_files} 个")
-            body_lines.append(f"消耗 token: {total_tokens}")
-            # 批次概览与增量谱系（M6）。此前说明里只有三个总量，回答不了
-            # 「这轮有没有缩过批」和「这个包基于哪几轮的钱」——2026-08-04
-            # 那次 97/98 个失败全部来自一个 97 词条批次撞读超时，而发布说明
-            # 里完全看不出曾经发生过缩批。
-            body_lines.extend(_batch_lines(metadata.get("batch_summary")))
-            body_lines.extend(_lineage_lines(metadata.get("rebuild")))
-            release_body = "\n".join(body_lines)
+        release_body = (
+            _release_body(metrics, metrics_scope, evidence_runs, metadata) if release_slug else ""
+        )
         manifest = output / f"{artifact.stem}.manifest.json"
         manifest_payload = {
             "schema_version": 1,

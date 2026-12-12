@@ -40,7 +40,8 @@ from localizer.application.translation_evidence import (
     normalize_execution_record,
 )
 from localizer.application.translation_plan import TranslationPlan, TranslationPlanner
-from localizer.config.models import ProjectConfig
+from localizer.config.models import ProjectConfig, _model_data
+from localizer.domain.translation_unit import TranslationUnit
 from localizer.infrastructure.atomic_io import AtomicIO
 from localizer.infrastructure.token_counting import (
     build_token_counter,
@@ -122,6 +123,44 @@ class ResourceQueueItem:
     estimate_kind: str
 
 
+def _configure_checkpoint(
+    checkpoint: JsonCheckpoint, plan: TranslationPlan,
+    by_identity: Mapping[str, TranslationUnit], reused: Mapping[str, str],
+) -> list[Tuple[ResourceBuild, Tuple[TranslationUnit, ...]]]:
+    """Persist all candidates and queue only those without a reusable parent translation."""
+    resource_units = {}
+    groups = []
+    reused_paths = []
+    for resource in plan.resources:
+        selected = [
+            (key, unit) for unit in resource.units
+            if (key := unit.stable_identity) in by_identity
+        ]
+        if not selected:
+            continue
+        path = selected[0][1].relative_path
+        resource_units[path] = [key for key, _unit in selected]
+        pending = tuple(unit for key, unit in selected if key not in reused)
+        if pending:
+            groups.append((resource, pending))
+        else:
+            reused_paths.append(path)
+
+    checkpoint.configure_run(
+        translation_units_total=len(plan.pending),
+        translation_files_total=len(groups) + len(reused_paths),
+        resource_units=resource_units,
+        unit_fingerprints={key: unit.source_fingerprint for key, unit in by_identity.items()},
+    )
+    if reused:
+        for key, translation in reused.items():
+            checkpoint.record_result(UnitResult(key, translation, "succeeded"))
+        for path in reused_paths:
+            checkpoint.complete_resource("rebuild-reuse", path)
+        checkpoint.flush_now()
+    return groups
+
+
 class ProjectRunner:
     def __init__(
         self,
@@ -157,10 +196,7 @@ class ProjectRunner:
 
     def plan(self) -> TranslationPlan:
         """构建 WebUI 预检与正式执行共同使用的只读翻译计划。"""
-        validation_rule = load_validation_rule(
-            self.config.rules.file,
-            source_locale=self.config.languages.source,
-        )
+        validation_rule = self._validation_rule()
         # 即使规划本身不使用术语内容，也必须在调用 Provider 前验证维护文件。
         GlossaryRepository(self.config.glossary.file).load()
         resources = self._resources()
@@ -182,6 +218,9 @@ class ProjectRunner:
         接线测试要证明的是「配置里的规则真的进了判据」，直接调 loader 只能证明
         loader 会读 —— 那正是 `filter_rules=None` 那次回归躲过去的方式。
         """
+        return self._validation_rule()
+
+    def _validation_rule(self):
         return load_validation_rule(
             self.config.rules.file, source_locale=self.config.languages.source
         )
@@ -358,12 +397,11 @@ class ProjectRunner:
                     max(0, int(token_counter(unit.source_text)))
                     for unit in remaining
                 )
-                if remaining and estimated_work <= 0:
-                    estimate_kind = "pending_units"
-                    estimated_work = len(remaining)
             except Exception:
                 # 排序只是性能 heuristic。计数器异常不能让一轮本可执行的翻译失败；
                 # 真正的 batch planning 仍会沿既有路径使用其自己的 token 判据。
+                estimated_work = 0
+            if remaining and estimated_work <= 0:
                 estimate_kind = "pending_units"
                 estimated_work = len(remaining)
             items.append(
@@ -427,37 +465,23 @@ class ProjectRunner:
         # R16-②：release 身份必须在**花钱之前**确认。同一份校验也在 build()
         # 里跑一次（那是唯一真正写产物的地方），这里只是把失败点提前。
         resolve_run_output(self.config.paths.output, mode=mode, run_id=run_id)
-        validation_rule = load_validation_rule(
-            self.config.rules.file,
-            source_locale=self.config.languages.source,
-        )
+        validation_rule = self._validation_rule()
         glossary_terms = GlossaryRepository(self.config.glossary.file).load()
         active_plan = plan or self.plan()
         resources = active_plan.resources
-        all_units = tuple(unit for resource in resources for unit in resource.units)
+        extracted_units = sum(len(resource.units) for resource in resources)
         translations = dict(active_plan.translations)
         # 译文来源贯穿到 QA：QualityGate 靠它区分「本次新增的缺陷」与「搬运过来的存量债」。
         provenance = dict(active_plan.provenance)
-        # checkpoint_candidates 是本轮规划时仍需机器结果的完整集合。rebuild 复用
-        # 会从真正的 Provider pending 中移除一部分，但这些结果仍必须物化进子
-        # checkpoint，否则下一代无法以这个最新子运行为父运行。
-        checkpoint_candidates = tuple(active_plan.pending)
-        checkpoint_candidate_by_identity = {
-            unit.stable_identity: unit for unit in checkpoint_candidates
-        }
-        pending = list(checkpoint_candidates)
-        if rebuild is not None and rebuild.reused:
-            # 复用的译文是父运行**这一轮**产出的机器译文，provenance 仍是
-            # machine —— 它对 QualityGate 是零容忍的增量内容，不能因为
-            # 换了个 run_id 就降格成存量债。
-            translations.update(rebuild.reused)
-            for identity in rebuild.reused:
-                provenance[identity] = PROVENANCE_THIS_RUN
-            pending = [
-                unit
-                for unit in pending
-                if unit.stable_identity not in rebuild.reused
-            ]
+        candidates = active_plan.pending
+        by_identity = {unit.stable_identity: unit for unit in candidates}
+        reused = rebuild.reused if rebuild is not None else {}
+        pending = candidates
+        if reused:
+            # Reused machine translations still face this run's zero-tolerance QA gate.
+            translations.update(reused)
+            provenance.update(dict.fromkeys(reused, PROVENANCE_THIS_RUN))
+            pending = tuple(unit for unit in candidates if unit.stable_identity not in reused)
         provider_scope_units = len(pending)
         provider_scope_files = tuple(sorted({unit.relative_path for unit in pending}))
         tm_hits = active_plan.tm_hits
@@ -470,79 +494,27 @@ class ProjectRunner:
             )
             if rebuild is not None:
                 self._record_lineage(run_id, rebuild)
-            checkpoint_ids = {
-                unit.stable_identity for unit in checkpoint_candidates
-            }
-            checkpoint_resource_groups = [
-                (
-                    resource,
-                    tuple(
-                        unit
-                        for unit in resource.units
-                        if unit.stable_identity in checkpoint_ids
-                    ),
-                )
-                for resource in resources
-            ]
-            checkpoint_resource_groups = [
-                item for item in checkpoint_resource_groups if item[1]
-            ]
-            checkpoint.configure_run(
-                translation_units_total=len(checkpoint_candidates),
-                translation_files_total=len(checkpoint_resource_groups),
-                resource_units={
-                    group[0].relative_path: [
-                        unit.stable_identity for unit in group
-                    ]
-                    for _resource, group in checkpoint_resource_groups
-                },
-                unit_fingerprints={
-                    unit.stable_identity: unit.source_fingerprint
-                    for unit in checkpoint_candidates
-                },
+            resource_groups = _configure_checkpoint(
+                checkpoint, active_plan, by_identity, reused
             )
-            if rebuild is not None and rebuild.reused:
-                for identity, translation in rebuild.reused.items():
-                    checkpoint.record_result(
-                        UnitResult(identity, translation, "succeeded")
-                    )
-                retry_ids = {unit.stable_identity for unit in pending}
-                for resource, group in checkpoint_resource_groups:
-                    if not any(
-                        unit.stable_identity in retry_ids for unit in group
-                    ):
-                        checkpoint.complete_resource(
-                            "rebuild-reuse", group[0].relative_path
-                        )
-                checkpoint.flush_now()
 
         with SQLiteTranslationMemory(self.config.tm.database) as tm:
-            # `machine_success_ids` remains an execution metric: it counts only Provider
-            # successes generated in this run.  Promotion is a different concern, because a
-            # release rebuild may ship zero-new-work translations safely reused from a parent.
-            machine_success_ids = []
-            promotable_machine_ids = []
+            # Only new Provider successes count towards this run's execution metric.
+            machine_successes = 0
             staged = []
             failed_ids = []
             root_causes: Dict[str, Dict[str, object]] = {}
 
-            # #55: a release artifact is authoritative only if the machine translations it
-            # actually ships can become the next formal TM baseline.  Reused preview
-            # candidates therefore get re-attributed to this *release* run through the same
-            # guarded upsert path as fresh Provider output.  Preview rebuilds deliberately do
-            # not do this; they remain non-authoritative candidates.
-            if mode is BuildMode.RELEASE and rebuild is not None and rebuild.reused:
-                for identity, translation in rebuild.reused.items():
-                    unit = checkpoint_candidate_by_identity.get(identity)
+            # #55: only release rebuilds stage reused translations for formal promotion.
+            if mode is BuildMode.RELEASE:
+                for identity, translation in reused.items():
+                    unit = by_identity.get(identity)
                     if unit is None:
                         raise IncompatibleParentRun(
                             "rebuild reuse contains an identity outside the active pending plan: "
                             f"{identity}"
                         )
-                    staged.append(
-                        self._machine_candidate_entry(unit, translation, run_id)
-                    )
-                    promotable_machine_ids.append(identity)
+                    staged.append(self._machine_candidate_entry(unit, translation, run_id))
 
             if pending:
                 prompt = self.config.prompt.template.read_text(encoding="utf-8")
@@ -555,20 +527,6 @@ class ProjectRunner:
                     f"{term.source} => {term.target}" for term in glossary_terms
                 )
                 assert checkpoint is not None
-                pending_ids = {unit.stable_identity for unit in pending}
-                resource_groups = [
-                    (
-                        resource,
-                        tuple(
-                            unit
-                            for unit in resource.units
-                            if unit.stable_identity in pending_ids
-                        ),
-                    )
-                    for resource in resources
-                ]
-                resource_groups = [item for item in resource_groups if item[1]]
-                by_identity = {unit.stable_identity: unit for unit in pending}
                 worker_count = min(
                     self.config.provider.concurrency, len(resource_groups)
                 )
@@ -647,8 +605,7 @@ class ProjectRunner:
                             translations[result.stable_identity] = result.translation
                             # 本次运行自己产出的译文：QualityGate 对它零容忍。
                             provenance[result.stable_identity] = PROVENANCE_THIS_RUN
-                            machine_success_ids.append(result.stable_identity)
-                            promotable_machine_ids.append(result.stable_identity)
+                            machine_successes += 1
                             staged.append(
                                 self._machine_candidate_entry(
                                     unit, result.translation, run_id
@@ -702,47 +659,32 @@ class ProjectRunner:
 
             lineage = self._run_lineage(rebuild.parent_run_id) if rebuild else ()
             current_metrics = (
-                dict(checkpoint.metrics)
-                if checkpoint
-                else {
-                    "requests": 0,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "translation_units_total": 0,
-                    "translation_files_total": 0,
-                }
+                dict(checkpoint.metrics) if checkpoint else aggregate_execution_metrics(())
             )
             has_current_provider_work = int(current_metrics.get("requests", 0) or 0) > 0
-            current_run_metrics = dict(current_metrics)
-            current_run_metrics["translation_units_total"] = (
-                provider_scope_units if has_current_provider_work else 0
-            )
-            current_run_metrics["translation_files_total"] = (
-                len(provider_scope_files) if has_current_provider_work else 0
-            )
-            if has_current_provider_work and provider_scope_files:
-                current_run_metrics["translation_files"] = list(provider_scope_files)
+            current_files = provider_scope_files if has_current_provider_work else ()
+            current_run_metrics = {
+                **current_metrics,
+                "translation_units_total": provider_scope_units if has_current_provider_work else 0,
+                "translation_files_total": len(current_files),
+            }
+            if current_files:
+                current_run_metrics["translation_files"] = list(current_files)
             current_record = normalize_execution_record(
-                run_id,
-                current_run_metrics,
-                translation_files=(
-                    provider_scope_files if has_current_provider_work else ()
-                ),
+                run_id, current_run_metrics, translation_files=current_files
             )
             evidence_store = TranslationEvidenceStore(
                 self.config.paths.workspace / "runs"
             )
-            inherited_evidence = (
-                evidence_store.inherited_for_rebuild(
+            evidence_records = []
+            if rebuild:
+                inherited = evidence_store.inherited_for_rebuild(
                     parent_run_id=rebuild.parent_run_id,
                     reuse_checkpoint_run_id=rebuild.reuse_checkpoint_run_id,
                     lineage=lineage,
-                    reused_count=len(rebuild.reused),
+                    reused_count=len(reused),
                 )
-                if rebuild
-                else ()
-            )
-            evidence_records = list(inherited_evidence)
+                evidence_records.extend(inherited)
             if current_record["requests"] > 0:
                 evidence_records.append(current_record)
             if checkpoint is not None or evidence_records:
@@ -753,7 +695,7 @@ class ProjectRunner:
             # counters with the deduplicated contributing-run values.
             public_metrics = {**current_metrics, **aggregate_metrics}
 
-            build = LocalBuildPipeline(
+            pipeline = LocalBuildPipeline(
                 validation_rule=validation_rule,
                 glossary_terms=glossary_terms,
                 quality_gate=QualityGate(
@@ -761,7 +703,19 @@ class ProjectRunner:
                         self.config.quality_gate.legacy_debt_baseline
                     )
                 ),
-            ).build(
+            )
+            metadata = self._manifest_metadata(resources, tm)
+            metadata.update(
+                translation_metrics=public_metrics,
+                translation_metrics_current_run=current_run_metrics,
+                translation_evidence_runs=evidence_records,
+                translation_metrics_scope="contributing_run_execution",
+                batch_summary=checkpoint.batch_summary() if checkpoint else {},
+            )
+            if rebuild:
+                metadata["rebuild"] = {**rebuild.as_dict(), "lineage": list(lineage)}
+
+            build = pipeline.build(
                 resources,
                 translations,
                 mode=mode,
@@ -773,35 +727,8 @@ class ProjectRunner:
                 unit_root_causes=root_causes,
                 filtered_identities=tuple(active_plan.filtered),
                 tm=tm,
-                formal_tm_identities=promotable_machine_ids,
-                manifest_metadata={
-                    **self._manifest_metadata(resources, tm),
-                    # Backward-compatible public summary: requests/tokens now describe the
-                    # deduplicated Provider executions that actually contribute translations
-                    # to this release lineage, not merely the zero-work child run.
-                    "translation_metrics": public_metrics,
-                    "translation_metrics_current_run": current_run_metrics,
-                    "translation_evidence_runs": evidence_records,
-                    "translation_metrics_scope": "contributing_run_execution",
-                    # 这一轮批次是怎么跑的。metrics 只有总量，回答不了
-                    # 「为什么贵」和「有没有缩过批」。
-                    "batch_summary": (
-                        checkpoint.batch_summary() if checkpoint else {}
-                    ),
-                    # 子运行必须能追到父运行，以及复用/重试各多少。
-                    # lineage 是**整条**祖先链，不只是直接父运行 —— 连续重建
-                    # 之后「这个包到底基于哪一轮的钱」只有整条链能回答。
-                    **(
-                        {
-                            "rebuild": {
-                                **rebuild.as_dict(),
-                                "lineage": list(lineage),
-                            }
-                        }
-                        if rebuild
-                        else {}
-                    ),
-                },
+                formal_tm_identities=[entry.stable_identity for entry in staged],
+                manifest_metadata=metadata,
                 artifact_options={
                     "version": self.config.project.game_version,
                     "variant": self.config.build.variant,
@@ -810,18 +737,14 @@ class ProjectRunner:
                     "encryption": self.config.build.encryption,
                     "password_env": self.config.build.password_env,
                     "archive_root": self.config.build.archive_root,
-                    "compatibility_metadata": (
-                        self.config.build.compatibility_metadata.model_dump()
-                        if hasattr(self.config.build.compatibility_metadata, "model_dump")
-                        else self.config.build.compatibility_metadata.dict()
-                    ),
+                    "compatibility_metadata": _model_data(self.config.build.compatibility_metadata),
                 },
             )
         return ProjectRunResult(
             build,
-            len(all_units),
+            extracted_units,
             tm_hits,
-            len(machine_success_ids),
+            machine_successes,
             len(failed_ids),
             rebuild,
         )
@@ -887,11 +810,7 @@ class ProjectRunner:
         return ""
 
     def _plan_revision_materials(self) -> Tuple[bytes, ...]:
-        config_data = (
-            self.config.model_dump()
-            if hasattr(self.config, "model_dump")
-            else self.config.dict()
-        )
+        config_data = _model_data(self.config)
         materials = [
             json.dumps(config_data, sort_keys=True, default=str).encode("utf-8"),
             self.config.prompt.template.read_bytes(),
@@ -937,13 +856,12 @@ class ProjectRunner:
                 if current is None or candidate[:2] > current[:2]:
                     best[resource.absolute_path] = candidate
 
-        planned = [
+        return tuple(
             ResourceBuild(adapter, path, tuple(adapter.extract(path)))
             for path, (_confidence, _order, adapter) in sorted(
                 best.items(), key=lambda item: str(item[0])
             )
-        ]
-        return tuple(planned)
+        )
 
     def _manifest_metadata(
         self,
@@ -951,12 +869,10 @@ class ProjectRunner:
         tm: SQLiteTranslationMemory,
     ) -> dict:
         source_hasher = sha256()
-        for resource in sorted(
-            resources, key=lambda item: item.adapter.scan(item.source).relative_path
-        ):
-            relative = resource.adapter.scan(resource.source).relative_path
+        sources = ((item.adapter.scan(item.source).relative_path, item.source) for item in resources)
+        for relative, path in sorted(sources, key=lambda pair: pair[0]):
             source_hasher.update(relative.encode("utf-8"))
-            source_hasher.update(resource.source.read_bytes())
+            source_hasher.update(path.read_bytes())
 
         def digest(path: Path) -> str:
             return sha256(Path(path).read_bytes()).hexdigest()
