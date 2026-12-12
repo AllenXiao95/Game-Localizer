@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from localizer.adapters.storage.glossary import GlossaryIndex, GlossaryTerm
+from localizer.adapters.storage.glossary import _GlossaryIndex, GlossaryTerm
 from localizer.adapters.storage.sqlite_tm import (
     HUMAN_REVIEW_FIELDS,
     SQLiteTranslationMemory,
@@ -198,7 +198,7 @@ class TMSeedImporter:
         self.tm_path = Path(tm_path).resolve()
         self.validation_rule = validation_rule
         self.glossary_terms = tuple(glossary_terms)
-        self._glossary_index = GlossaryIndex(self.glossary_terms)
+        self._glossary_index = _GlossaryIndex(self.glossary_terms)
 
     def analyze(
         self,

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory
-from localizer.adapters.storage.glossary import GlossaryIndex, GlossaryTerm
+from localizer.adapters.storage.glossary import _GlossaryIndex, GlossaryTerm
 from localizer.application.artifact import ArtifactBuilder, ReleaseBundle
 from localizer.application.quality_gate import (
     QARecord,
@@ -105,7 +105,7 @@ class LocalBuildPipeline:
         self.quality_gate = quality_gate or QualityGate()
         self.artifact_builder = artifact_builder or ArtifactBuilder()
         self.glossary_terms = tuple(glossary_terms)
-        self._glossary_index = GlossaryIndex(self.glossary_terms)
+        self._glossary_index = _GlossaryIndex(self.glossary_terms)
 
     def _placeholder_rule_for(self, adapter_id: str) -> PlaceholderRule:
         rule = self._placeholder_rules.get(adapter_id)

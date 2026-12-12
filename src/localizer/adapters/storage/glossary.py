@@ -117,7 +117,7 @@ class GlossaryTerm:
         return self.provenance == "human" and self.status == "reviewed"
 
 
-class GlossaryIndex:
+class _GlossaryIndex:
     """Select candidates only. GlossaryTerm still decides scope, boundaries and QA."""
 
     def __init__(self, terms: Tuple[GlossaryTerm, ...]) -> None:

@@ -17,7 +17,7 @@ from localizer.adapters.storage.sqlite_tm import (
     SQLiteTranslationMemory,
     TMGuardError,
     TMEntry,
-    retirement_candidates,
+    _retirement_candidates,
 )
 from localizer.migrations.legacy_tm import LegacyTMExporter, LegacyTMSynchronizer
 from localizer.migrations.tm_seed import (
@@ -624,7 +624,7 @@ def review_retire(
         loaded = loaded.for_variant(variant)
 
     plan = ProjectRunner(loaded).plan()
-    candidates = retirement_candidates(plan.resources)
+    candidates = _retirement_candidates(plan.resources)
     with SQLiteTranslationMemory(loaded.tm.database) as tm:
         identities = tm.stale_formal_identities(candidates)
         rows = tm.rows_for(identities)

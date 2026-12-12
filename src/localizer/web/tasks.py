@@ -21,7 +21,7 @@ from localizer.application.local_build import BuildMode
 from localizer.application.artifact import ReleaseBundle
 from localizer.application.publish import PublishOrchestrator
 from localizer.adapters.storage.sqlite_tm import (
-    SQLiteTranslationMemory, TMEntry, retirement_candidates,
+    SQLiteTranslationMemory, TMEntry, _retirement_candidates,
 )
 from localizer.application.project_runner import ProjectRunner, StaleFormalEntryError
 from localizer.application.quality_gate import QualityGateError
@@ -412,7 +412,7 @@ class TaskService:
 
     @staticmethod
     def _plan_entries(plan) -> list[TMEntry]:
-        return retirement_candidates(getattr(plan, "resources", ()))
+        return _retirement_candidates(getattr(plan, "resources", ()))
 
     def _stale_formal_preview(self, config: ProjectConfig, plan) -> dict:
         candidates = self._plan_entries(plan)

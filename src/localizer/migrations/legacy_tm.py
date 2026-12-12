@@ -9,7 +9,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMEntry
 from localizer.domain.translation_unit import TranslationUnit
-from localizer.adapters.storage.glossary import GlossaryIndex, GlossaryTerm
+from localizer.adapters.storage.glossary import _GlossaryIndex, GlossaryTerm
 from localizer.rules.placeholder import PlaceholderRule
 from localizer.rules.validation import ValidationRule
 from localizer.infrastructure.atomic_io import AtomicIO
@@ -57,7 +57,7 @@ class LegacyTMSynchronizer:
         # legacy_clean、被坐标回填直接命中，**模型永远没有重译机会** ——
         # QA 只能在构建期发现，而那时它已经是唯一候选，只能整包阻断。
         self.glossary_terms = tuple(glossary_terms)
-        self._glossary_index = GlossaryIndex(self.glossary_terms)
+        self._glossary_index = _GlossaryIndex(self.glossary_terms)
 
     def sync(
         self,

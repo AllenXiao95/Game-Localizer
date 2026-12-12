@@ -74,7 +74,7 @@ class TMEntry:
     human_authored: bool = False
 
 
-def retirement_candidates(resources: Iterable) -> list[TMEntry]:
+def _retirement_candidates(resources: Iterable) -> list[TMEntry]:
     """Project scanned units onto the same coordinate shape for CLI and Web retirement."""
     return [
         TMEntry(
