@@ -9,8 +9,8 @@
 Game Localizer is a localization pipeline for game text, not merely a machine-translation tool. It brings resource scanning, translation memory, model-assisted translation, quality assurance, human revision, artifact building, and publishing together in one traceable workflow.
 
 <p align="center">
-  <img src="assets/dashboard-overview.png"
-       alt="Game Localizer Dashboard — Prepare, Preflight, Run, Validate, Repair, Build and Publish workflow">
+  <img src="assets/dashboard-overview-en.png"
+       alt="Game Localizer dashboard with task setup and recent runs in dark mode">
 </p>
 
 The project was open-sourced in August 2026, but the workflow itself grew out of several years of maintaining Chinese localization for *Mir Tankov*. Practices validated through recurring real game updates were generalized into this reusable framework. Localization resources and release metadata are maintained separately in [`tanki-i18n-metadata`](https://github.com/AllenXiao95/tanki-i18n-metadata), keeping redistributable framework code distinct from game-specific content and release data.

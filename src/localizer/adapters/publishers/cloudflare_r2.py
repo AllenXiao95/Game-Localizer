@@ -1,31 +1,15 @@
 from __future__ import annotations
 
-from hashlib import sha256
-import mimetypes
 import os
 from typing import Mapping, Optional, Protocol
 
-from localizer.adapters.publishers.common import verified_payloads
+from localizer.adapters.publishers.common import _ObjectClient, _publish_objects, verified_payloads
 from localizer.application.artifact import ReleaseBundle
 from localizer.ports.publisher import PublishedObject, PublishReceipt
 
 
-class R2Client(Protocol):
-    def head_object(self, bucket: str, key: str) -> Optional[Mapping[str, str]]:
-        ...
-
-    def put_object(
-        self,
-        bucket: str,
-        key: str,
-        content: bytes,
-        metadata: Mapping[str, str],
-        content_type: str,
-    ) -> str:
-        """Return the uploaded object locator."""
-
-    def get_object(self, bucket: str, key: str) -> bytes:
-        ...
+class R2Client(_ObjectClient, Protocol):
+    """R2 object operations required by CloudflareR2Publisher."""
 
 
 class CloudflareR2Publisher:
@@ -37,42 +21,10 @@ class CloudflareR2Publisher:
         self.versioned_prefix = versioned_prefix
 
     def publish(self, bundle: ReleaseBundle) -> PublishReceipt:
-        prefix = self.prefix
-        if self.versioned_prefix:
-            if not bundle.release_slug:
-                raise ValueError("versioned R2 prefix requires release identity")
-            prefix = "/".join(part for part in (prefix, bundle.release_slug) if part)
-        objects = []
-        for name, content, digest in verified_payloads(bundle):
-            key = f"{prefix}/{name}" if prefix else name
-            metadata = self.client.head_object(self.bucket, key)
-            skipped = False
-            if metadata is not None:
-                recorded_digest = metadata.get("sha256")
-                if recorded_digest:
-                    matches = recorded_digest == digest
-                else:
-                    # v6 objects predate custom sha256 metadata.  Compare their
-                    # bytes so an exact legacy object is safely idempotent.
-                    matches = sha256(
-                        self.client.get_object(self.bucket, key)
-                    ).hexdigest() == digest
-                if not matches:
-                    raise FileExistsError(
-                        f"R2 object exists with a different digest: {self.bucket}/{key}"
-                    )
-                locator = f"r2://{self.bucket}/{key}"
-                skipped = True
-            else:
-                content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
-                locator = self.client.put_object(
-                    self.bucket, key, content, {"sha256": digest}, content_type
-                )
-            downloaded = self.client.get_object(self.bucket, key)
-            if sha256(downloaded).hexdigest() != digest:
-                raise IOError(f"R2 upload verification failed: {self.bucket}/{key}")
-            objects.append(PublishedObject(name, locator, digest, len(content), skipped))
-        return PublishReceipt("cloudflare_r2", tuple(objects))
+        return _publish_objects(
+            bundle, self.client, self.bucket, self.prefix, self.versioned_prefix,
+            target="cloudflare_r2", service="R2",
+        )
 
 
 class Boto3R2Client:

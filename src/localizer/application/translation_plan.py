@@ -13,7 +13,6 @@ from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMEntr
 from localizer.application.local_build import LocalBuildPipeline, ResourceBuild
 from localizer.domain.translation_unit import TranslationUnit
 from localizer.rules.filtering import FilterRuleSet
-from localizer.rules.placeholder import PlaceholderRule
 from localizer.rules.validation import ValidationRule
 
 
@@ -107,7 +106,6 @@ class TranslationPlanner:
         # 术语表刻意不传 —— 术语违规由 `LegacyTMSynchronizer` 在入库分类时判，
         # 在这里再判一次会改变命中策略，超出「口径一致」这件事的范围。
         self.pipeline = LocalBuildPipeline(validation_rule=validation_rule)
-        self._placeholder_rules: Dict[str, PlaceholderRule] = {}
         self._legacy_convergence: Optional[Dict[str, _Resolution]] = None
 
     def build(
@@ -132,23 +130,24 @@ class TranslationPlanner:
                 # FilterRule 先判：被跳过的词条连 TM 查询都不做。它既不是
                 # 命中也不是待译，渲染时原样保留源文件里的内容。
                 rule = self.filter_rules.match(unit)
+                identity = unit.stable_identity
                 if rule is not None:
-                    filtered[unit.stable_identity] = rule.id
+                    filtered[identity] = rule.id
                     file_filtered += 1
                     continue
-                resolution = self._resolve(unit)
+                resolution = self._resolve(unit, identity)
                 if resolution is not None:
-                    translations[unit.stable_identity] = resolution.translation
-                    provenance[unit.stable_identity] = resolution.scope
+                    translations[identity] = resolution.translation
+                    provenance[identity] = resolution.scope
                     file_scopes[resolution.scope] += 1
-                    total_scopes[resolution.scope] += 1
                 elif unit.translation and unit.translation.strip():
-                    translations[unit.stable_identity] = unit.translation
-                    provenance[unit.stable_identity] = "embedded"
+                    translations[identity] = unit.translation
+                    provenance[identity] = "embedded"
                     embedded += 1
                 else:
                     pending.append(unit)
                     file_pending += 1
+            total_scopes.update(file_scopes)
             relative_path = (
                 resource.units[0].relative_path
                 if resource.units
@@ -184,12 +183,9 @@ class TranslationPlanner:
             filtered=filtered,
         )
 
-    def _resolve(self, unit: TranslationUnit) -> Optional[_Resolution]:
-        hit = self.tm.lookup(
-            unit.stable_identity,
-            source_fingerprint=unit.source_fingerprint,
-            allow_shadow=True,
-        )
+    def _resolve(self, unit: TranslationUnit, identity: str) -> Optional[_Resolution]:
+        fingerprint = unit.source_fingerprint
+        hit = self.tm.lookup(identity, source_fingerprint=fingerprint, allow_shadow=True)
         if hit is not None:
             return _Resolution(hit.translation, self._scope(hit, "coordinate_exact"))
 
@@ -202,7 +198,7 @@ class TranslationPlanner:
             adapter_id=unit.adapter_id,
             relative_path=unit.relative_path,
             logical_keys=logical_keys,
-            source_fingerprint=unit.source_fingerprint,
+            source_fingerprint=fingerprint,
         )
         if coordinate:
             # Match v5/v6 precedence: relative path before basename.  A bad row at
@@ -217,9 +213,7 @@ class TranslationPlanner:
             "reviewed_only",
             "reviewed_or_legacy_converged",
         }:
-            reviewed = self.tm.lookup_reviewed_source(
-                unit.project_id, unit.source_fingerprint
-            )
+            reviewed = self.tm.lookup_reviewed_source(unit.project_id, fingerprint)
             if reviewed is not None:
                 return _Resolution(reviewed.translation, "reviewed_source_exact")
 
@@ -270,21 +264,9 @@ class TranslationPlanner:
         return entry.translation if self._translation_is_valid(unit, entry.translation) else None
 
     def _translation_is_valid(self, unit: TranslationUnit, translation: str) -> bool:
-        """一条候选译文能不能直接用。**判据只有一份**，就是 `inspect_unit`。
+        """与构建期共用 inspect_unit：必须先归一化，再检查占位符等阻断错误。
 
-        这里原本自己拼了一遍顺序：先用**未归一化**的原文比占位符，之后才调
-        `validate_text`（NormalizationRule 在它里面跑）。而 `inspect_unit` 是
-        反过来的 —— 先归一化、再用**归一化后**的文本比占位符。两处口径相反，
-        于是一条会被 NormalizationRule 改动占位符形态的 TM 译文，规划期判
-        「合法」并原样进 plan.translations，构建期判 `placeholder_mismatch`
-        (error)。因为它是 TM 命中而不是 pending，模型不会被调用，
-        `rebuild-from-run` 也只重试 pending —— 这条 error **没有任何带内自愈
-        路径**，只能改 TM 或改 rules.yaml。
-
-        改成直接调 `inspect_unit` 而不是把顺序抄对，是因为抄对的两份实现下次
-        还会漂移。顺带这里也开始拦 `untranslated` / `invalid_control_character`
-        / `placeholder_variant_residue` —— 它们本来就会在构建期阻断整包，
-        在规划期拦下只是把同一条判据提前到「还能重译」的时刻。
+        否则有问题的译文会直接命中 TM，重建也只重试 pending，无法自愈。
         """
         inspection = self.pipeline.inspect_unit(unit, translation)
         return not any(record.severity == "error" for record in inspection.records)
@@ -300,7 +282,7 @@ class TranslationPlanner:
     @staticmethod
     def _normalize_source(text: str) -> str:
         normalized = unicodedata.normalize("NFKC", text or "")
-        normalized = normalized.replace("\u00a0", " ").replace("ё", "е").replace("Ё", "Е")
+        normalized = normalized.replace("ё", "е").replace("Ё", "Е")
         return re.sub(r"\s+", " ", normalized).strip().casefold()
 
     @staticmethod
@@ -316,8 +298,9 @@ class TranslationPlanner:
             digest.update(len(material).to_bytes(8, "big"))
             digest.update(material)
         for resource in sorted(resources, key=lambda item: str(item.source)):
-            digest.update(str(Path(resource.source).resolve()).encode("utf-8"))
-            digest.update(sha256(Path(resource.source).read_bytes()).digest())
+            source = Path(resource.source)
+            digest.update(str(source.resolve()).encode("utf-8"))
+            digest.update(sha256(source.read_bytes()).digest())
         decisions = {
             "translations": sorted(
                 (identity, sha256(value.encode("utf-8")).hexdigest())

@@ -1,43 +1,12 @@
-/* Review extension: recovery + same-source safety preview.
- *
- * The main dashboard intentionally stays dependency-free and self-contained. The
- * HTTP server already inlines this repo-owned extension after index.html, so keep
- * the Prevention UI here instead of adding another runtime asset/wrapper.
- */
+/* Run-level recovery and same-source previews for the review workspace. */
 (() => {
-  const originalReviewShell = reviewShell;
-  reviewShell = function reviewShellWithRecovery() {
-    const html = originalReviewShell();
-    const marker = '<span class="grow"></span>';
+  function tab() {
     const selected = review.view === "recovery" ? ' aria-selected="true"' : "";
-    const button = `<button class="secondary" data-rview="recovery"${selected}>变更历史 / Recovery</button>`;
-    return html.includes(marker) ? html.replace(marker, `${button}${marker}`) : html;
-  };
-
-  const originalLoadReviewQueue = loadReviewQueue;
-  loadReviewQueue = async function loadReviewQueueWithRecovery() {
-    if (review.view !== "recovery") return originalLoadReviewQueue();
-    return loadRecoveryQueue();
-  };
-
-  const originalSelectReviewRow = selectReviewRow;
-  selectReviewRow = async function selectReviewRowWithRecovery(index) {
-    if (review.view === "recovery") {
-      review.selected = index;
-      document.querySelectorAll("#reviewQueue .qitem").forEach((el) =>
-        el.setAttribute("aria-selected", String(Number(el.dataset.idx) === index)));
-      const operation = review.rows[index];
-      if (operation) renderRecoveryDetail(operation);
-      return;
-    }
-    await originalSelectReviewRow(index);
-    if (review.view === "groups") renderSameSourcePreview(review.rows[index]);
-  };
+    return `<button class="secondary" data-rview="recovery"${selected}>变更历史 / Recovery</button>`;
+  }
 
   function previewText(value, emptyLabel = "（空译文）") {
-    return value === null || value === undefined || value === ""
-      ? `<span class="muted">${esc(emptyLabel)}</span>`
-      : `<span class="visible-text">${visibleBreaks(String(value))}</span>`;
+    return recoveryText(value === "" ? null : value, emptyLabel);
   }
 
   function isHumanAuthority(member) {
@@ -61,7 +30,7 @@
     const detail = $("reviewDetail");
     if (!detail || !group) return;
     const members = group.members || [];
-    const counts = {};
+    const counts = Object.create(null);
     members.forEach((member) => {
       const text = String(member.current_translation || "");
       counts[text] = (counts[text] || 0) + 1;
@@ -102,51 +71,25 @@
         reviewNote("请填写保留语境差异的理由 —— 它会进入决策日志。", "warn");
         return;
       }
-      await runReviewAction(() => postApi("/api/review/decisions", {
-        run_id: selectedRun,
-        items: [{
-          target_id: group.group_id,
-          action: "intentional_variant",
-          reason,
-        }],
-        expected_log_revision: review.session.log_revision,
-      }));
+      await runReviewAction("/api/review/decisions", {
+        items: [{ target_id: group.group_id, action: "intentional_variant", reason }],
+      });
     });
   }
 
-  async function loadRecoveryQueue() {
-    const box = $("reviewQueue");
-    if (!box) return;
-    box.innerHTML = `<div class="empty">载入变更历史…</div>`;
-    try {
-      const payload = await reviewApi("recovery", { action: "unify", limit: 100 });
-      review.rows = payload.operations || [];
-      review.recoveryRevision = payload.log_revision;
-      box.innerHTML = review.rows.length ? review.rows.map((op, i) => `
-        <div class="qitem" data-idx="${i}" ${i === 0 ? ' aria-selected="true"' : ""}>
-          <div class="mono">${esc(op.action)} · ${esc(op.decided_at)}</div>
-          <div class="var">${esc(op.translation || "（多译法/无译文）")}</div>
-          <div class="src">${num(op.coordinate_count)} 个坐标 · 可安全撤销 ${num(op.revertible_count)}
-            ${op.conflict_count ? ` · <span class="chip err">冲突 ${num(op.conflict_count)}</span>` : ""}</div>
-          <div class="src">${esc(op.reason || "未填写理由")}</div>
-        </div>`).join("") : `<div class="empty">这个 run 没有可恢复的同源统一操作</div>`;
-      $("reviewKeys").innerHTML = `
-        仅展示本 run 的 <b>unify</b> TM 写入，并按一次 audit 聚合。<br>
-        展开后按坐标勾选错误成员；任何已被后续人工修改的坐标都会标成冲突并禁止普通撤销。`;
-      box.querySelectorAll(".qitem").forEach((el) =>
-        el.addEventListener("click", () => selectReviewRow(Number(el.dataset.idx))));
-      if (review.rows.length) await selectReviewRow(0);
-      else $("reviewDetail").innerHTML = `<div class="empty">没有可恢复操作</div>`;
-    } catch (err) {
-      box.innerHTML = `<div class="empty">读取变更历史失败：${esc(err.message)}</div>`;
-      $("reviewDetail").innerHTML = `<div class="empty">请刷新后重试</div>`;
-    }
-  }
-
-  function recoveryText(value, emptyLabel) {
-    return value === null || value === undefined
-      ? `<span class="muted">${esc(emptyLabel)}</span>`
-      : `<span class="visible-text">${visibleBreaks(String(value))}</span>`;
+  function renderRows(box) {
+    box.innerHTML = review.rows.length ? review.rows.map((op, i) => `
+      <div class="qitem" data-idx="${i}" ${i === 0 ? ' aria-selected="true"' : ""}>
+        <div class="mono">${esc(op.action)} · ${esc(op.decided_at)}</div>
+        <div class="var">${esc(op.translation || "（多译法/无译文）")}</div>
+        <div class="src">${num(op.coordinate_count)} 个坐标 · 可安全撤销 ${num(op.revertible_count)}
+          ${op.conflict_count ? ` · <span class="chip err">冲突 ${num(op.conflict_count)}</span>` : ""}</div>
+        <div class="src">${esc(op.reason || "未填写理由")}</div>
+      </div>`).join("") : `<div class="empty">这个 run 没有可恢复的同源统一操作</div>`;
+    $("reviewKeys").innerHTML = `
+      仅展示本 run 的 <b>unify</b> TM 写入，并按一次 audit 聚合。<br>
+      展开后按坐标勾选错误成员；任何已被后续人工修改的坐标都会标成冲突并禁止普通撤销。`;
+    dashboard.history?.attachLink();
   }
 
   function renderRecoveryDetail(operation) {
@@ -219,12 +162,8 @@
         return;
       }
       if (!window.confirm(`确认恢复所选 ${selected.length} 个坐标的 before-image？`)) return;
-      await runReviewAction(() => postApi("/api/review/revert", {
-        run_id: selectedRun,
-        decision_ids: selected,
-        reason,
-        expected_log_revision: review.session.log_revision,
-      }));
+      await runReviewAction("/api/review/revert", { decision_ids: selected, reason });
     });
   }
+  dashboard.recovery = { tab, renderRows, renderDetail: renderRecoveryDetail, preview: renderSameSourcePreview };
 })();

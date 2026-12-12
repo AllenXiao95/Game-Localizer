@@ -34,7 +34,7 @@
     const targets = (receipt.targets || []).length
       ? `<div class="workergrid">${receipt.targets.map(targetResult).join("")}</div>`
       : `<div class="empty">本次回执没有 target 结果${receipt.error?.message ? "；请根据任务错误重试。" : "。"}</div>`;
-    return `<div id="publishReceiptPanel" class="note" style="margin-top:12px;border-color:var(--${stateClass === "ok" ? "ok" : stateClass === "err" ? "err" : "warn"})">
+    return `<div id="publishReceiptPanel" class="note" style="margin-top:12px;border-color:var(--${stateClass})">
       <div class="rowflex" style="align-items:center;margin-bottom:8px">
         <b>发布回执</b><span class="chip ${stateClass}">${stateLabel}</span>
         ${receipt.task_id ? `<span class="chip mono">${esc(receipt.task_id)}</span>` : ""}
@@ -60,6 +60,7 @@
 
     const active = selectedPublishTask();
     const receipt = detail.publish;
+    if (active || receipt?.available) button.dataset.receipt = "true";
     if (active) {
       button.disabled = true;
       button.classList.remove("secondary");
@@ -80,7 +81,7 @@
       return;
     }
 
-    if (receipt?.available && !(receipt.status === "completed" && receipt.passed === true)) {
+    if (receipt?.available) {
       button.disabled = !(detail.artifact?.quality_gate_passed && detail.artifact?.exists);
       button.classList.remove("secondary");
       button.textContent = "重试发布到已配置目标";
@@ -90,19 +91,7 @@
     }
   }
 
-  const previousRenderTab = renderTab;
-  renderTab = async function() {
-    const result = await previousRenderTab();
-    decoratePublish();
-    return result;
-  };
-
-  const previousTaskStatus = renderTaskStatus;
-  renderTaskStatus = function() {
-    previousTaskStatus();
-    decoratePublish();
-  };
-
+  if (window.LocalizerDashboard) window.LocalizerDashboard.publish = { decorate: decoratePublish };
   document.addEventListener("localizer:locale-changed", () => setTimeout(decoratePublish, 0));
   decoratePublish();
   window.LocalizerWorkflowPublishUX = { decorate: decoratePublish, receiptPanel };

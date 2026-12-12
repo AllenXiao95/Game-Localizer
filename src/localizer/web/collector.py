@@ -7,14 +7,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 
+from localizer.application._run_views import _issue_context
 from localizer.config.models import ProjectConfig
 from localizer.infrastructure.atomic_io import AtomicIO
 
@@ -45,38 +47,41 @@ QA_CODE_LABELS = {
 
 
 # 有专属入口、且体积大到尾读没有意义的运行产物，不进「文件与日志」列表。
-# 面板的"本次产物"列表里不该出现的运行内部文件。
 _HIDDEN_RUN_FILES = {"qa-review-index.json", "owner.lock"}
+_TEXT_SUFFIXES = {".json", ".csv", ".txt", ".log", ".md", ".yaml", ".yml"}
 
 
 def _utc_iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
 
 
-def _read_json(path: Path, *, attempts: int = 10, delay: float = 0.02) -> Optional[Any]:
+def _read_json(
+    path: Path, *, attempts: int = 10, delay: float = 0.02, optional: bool = False,
+) -> Optional[Any]:
     """读 JSON，对「正在被原子替换」这种瞬时窗口做重试。
 
     写侧用 AtomicIO 的 write → replace 落盘，替换的一瞬间目标路径短暂不可读。
     实测 4 worker 并发写 + 面板轮询时，原 4 次/60 ms 窗口仍会偶发耗尽；
     10 次的最坏等待为 180 ms，仍低于面板一次刷新 500 ms 的预算。面板每
     5 秒刷新一次，撞上替换窗口就会整块闪成「暂无数据」，看起来像运行出了问题。
-    这类瞬时失败应在有界窗口内重试，
-    真正的缺失（文件不存在、内容损坏）在重试耗尽后仍返回 None。
+    已存在文件的读取失败、解析失败都要重试，耗尽后返回 None。
 
     读句柄必须走 `AtomicIO.read_text`（共享 DELETE）。普通 `open()` 会让
     写侧的 `ReplaceFileW` 拿到 ERROR_SHARING_VIOLATION —— **面板这一侧的
     读法直接决定翻译运行会不会被 checkpoint 落盘失败拖死**，这不是读侧的
     性能问题而是写侧的可用性问题。
     """
-    last_error: Optional[Exception] = None
     for attempt in range(attempts):
         try:
             return json.loads(AtomicIO.read_text(path))
         except (OSError, ValueError) as exc:
-            last_error = exc
+            # POSIX 原子替换没有空窗。确认可选文件缺失时，不为每个历史运行
+            # 等足 180 ms。Windows 的 ReplaceFileW 仍走完整重试窗口。
+            if optional and os.name == "posix" and isinstance(exc, FileNotFoundError):
+                if not os.path.exists(path):
+                    return None
             if attempt + 1 < attempts:
                 time.sleep(delay)
-    del last_error
     return None
 
 
@@ -94,6 +99,10 @@ def _batch_size(batch: Any) -> int:
 
 def _missing(reason: str) -> Dict[str, Any]:
     return {"available": False, "reason": reason}
+
+
+def _object(value: Any) -> Optional[dict]:
+    return value if isinstance(value, dict) else None
 
 
 @dataclass(frozen=True)
@@ -312,57 +321,55 @@ class DashboardCollector:
     def legacy_baseline(self) -> Dict[str, Any]:
         """M0 留下的存量分类基线，作为迁移前后的对照。"""
         stats = self.repo_root / "audit/baseline/tm_classification_stats.json"
-        payload = _read_json(stats)
+        payload = _read_json(stats, optional=True)
         if payload is None:
             return _missing(f"未找到分类基线：{stats}")
         return {"available": True, "source": str(stats), **payload}
 
     # ------------------------------------------------------------------- runs
 
+    def _run_roots(self) -> dict[str, Path]:
+        return {
+            "workspace_dir": self.workspace / "runs",
+            "preview_dir": self.output / "preview",
+            "release_dir": self.output / "release",
+        }
+
     def list_runs(self) -> List[Dict[str, Any]]:
+        roots = self._run_roots()
         refs: Dict[str, Dict[str, Optional[Path]]] = {}
-
-        def note(run_id: str, key: str, path: Path) -> None:
-            refs.setdefault(run_id, {"workspace_dir": None, "preview_dir": None, "release_dir": None})
-            refs[run_id][key] = path
-
-        runs_root = self.workspace / "runs"
-        if runs_root.is_dir():
-            for child in runs_root.iterdir():
-                if child.is_dir():
-                    note(child.name, "workspace_dir", child)
-        for mode in ("preview", "release"):
-            mode_root = self.output / mode
-            if mode_root.is_dir():
-                for child in mode_root.iterdir():
+        for key, root in roots.items():
+            if root.is_dir():
+                for child in root.iterdir():
                     if child.is_dir():
-                        note(child.name, f"{mode}_dir", child)
-
-        summaries = []
-        for run_id, paths in refs.items():
-            ref = RunRef(run_id, paths["workspace_dir"], paths["preview_dir"], paths["release_dir"])
-            summaries.append(self._run_summary(ref))
-        summaries.sort(key=lambda item: item["updated_at"] or "", reverse=True)
-        return summaries
+                        refs.setdefault(child.name, dict.fromkeys(roots))[key] = child
+        summaries = [
+            self._run_summary(RunRef(run_id, **paths))
+            for run_id, paths in refs.items()
+        ]
+        return sorted(summaries, key=lambda item: item["updated_at"] or "", reverse=True)
 
     def _resolve_run(self, run_id: str) -> Optional[RunRef]:
         if not run_id or any(token in run_id for token in ("/", "\\", "..")):
             return None
-        workspace_dir = self.workspace / "runs" / run_id
-        preview_dir = self.output / "preview" / run_id
-        release_dir = self.output / "release" / run_id
-        ref = RunRef(
-            run_id,
-            workspace_dir if workspace_dir.is_dir() else None,
-            preview_dir if preview_dir.is_dir() else None,
-            release_dir if release_dir.is_dir() else None,
-        )
-        if ref.workspace_dir is None and ref.preview_dir is None and ref.release_dir is None:
-            return None
-        return ref
+        paths = {}
+        for key, root in self._run_roots().items():
+            path = root / run_id
+            paths[key] = path if path.is_dir() else None
+        return RunRef(run_id, **paths) if any(paths.values()) else None
 
-    def _run_summary(self, ref: RunRef) -> Dict[str, Any]:
-        progress = self._progress(ref)
+    def run_detail(self, run_id: str) -> Optional[Dict[str, Any]]:
+        ref = self._resolve_run(run_id)
+        return self._run_summary(ref, detail=True) if ref else None
+
+    def _run_summary(self, ref: RunRef, *, detail: bool = False) -> Dict[str, Any]:
+        # 一次请求只解析一个版本，避免三块数据分别读到并发刷新的不同进度。
+        checkpoint = None
+        if ref.workspace_dir:
+            checkpoint = _read_json(ref.workspace_dir / "checkpoint.json", optional=True)
+        progress = self._progress(checkpoint)
+        if not detail:
+            checkpoint = None  # 列表只需要进度，先释放大文件再读取 QA 报告。
         qa = self._qa_summary(ref)
         artifact = self._artifact(ref)
         publish = self._publish_summary(ref)
@@ -372,10 +379,10 @@ class DashboardCollector:
             for path in (ref.workspace_dir, ref.preview_dir, ref.release_dir)
             if path is not None
         ]
-        return {
+        summary = {
             "run_id": ref.run_id,
             "modes": ref.modes,
-            "updated_at": max(timestamps) if timestamps else None,
+            "updated_at": max(timestamps, default=None),
             "stage": self._current_stage(ref, progress, qa, artifact, publish),
             "progress": progress,
             "qa": qa,
@@ -383,16 +390,25 @@ class DashboardCollector:
             "publish": publish,
             "task": task,
         }
+        if detail:
+            summary["paths"] = {
+                "workspace": str(ref.workspace_dir) if ref.workspace_dir else None,
+                "preview": str(ref.preview_dir) if ref.preview_dir else None,
+                "release": str(ref.release_dir) if ref.release_dir else None,
+            }
+            summary["batches"] = self._batches(checkpoint)
+            summary["runtime"] = self._runtime(checkpoint)
+            summary["files"] = self._run_files(ref)
+        return summary
 
     @staticmethod
     def _task_summary(ref: RunRef) -> Optional[Dict[str, Any]]:
         if ref.workspace_dir is None:
             return None
-        payload = _read_json(ref.workspace_dir / "task-request.json")
+        payload = _read_json(ref.workspace_dir / "task-request.json", optional=True)
         if not isinstance(payload, dict):
             return None
-        result = payload.get("result")
-        rebuild = result.get("rebuild") if isinstance(result, dict) else None
+        result = _object(payload.get("result")) or {}
         return {
             "kind": str(payload.get("kind") or "run"),
             "status": payload.get("status"),
@@ -401,13 +417,9 @@ class DashboardCollector:
             "mode": payload.get("mode"),
             "variant": payload.get("variant"),
             "parent_run_id": payload.get("parent_run_id"),
-            "rebuild": rebuild if isinstance(rebuild, dict) else None,
-            "error": payload.get("error") if isinstance(payload.get("error"), dict) else None,
-            "confirmation": (
-                payload.get("confirmation")
-                if isinstance(payload.get("confirmation"), dict)
-                else None
-            ),
+            "rebuild": _object(result.get("rebuild")),
+            "error": _object(payload.get("error")),
+            "confirmation": _object(payload.get("confirmation")),
         }
 
     @staticmethod
@@ -425,46 +437,24 @@ class DashboardCollector:
         payload = _read_json(path)
         if not isinstance(payload, dict):
             return _missing(f"publish-result.json 无法解析：{path}")
-        result = payload.get("result")
-        result = result if isinstance(result, dict) else {}
-        error = payload.get("error")
+        result = _object(payload.get("result")) or {}
         return {
             "available": True,
             "source": str(path),
             "task_id": payload.get("task_id"),
             "status": str(payload.get("status") or "unknown"),
-            "passed": result.get("passed") if "passed" in result else None,
+            "passed": result.get("passed"),
             "targets": result.get("targets") if isinstance(result.get("targets"), list) else [],
             "manifest": result.get("manifest") or payload.get("manifest"),
-            "error": error if isinstance(error, dict) else None,
+            "error": _object(payload.get("error")),
             "started_at": payload.get("started_at"),
             "finished_at": payload.get("finished_at"),
         }
 
-    def run_detail(self, run_id: str) -> Optional[Dict[str, Any]]:
-        ref = self._resolve_run(run_id)
-        if ref is None:
-            return None
-        detail = self._run_summary(ref)
-        detail["paths"] = {
-            "workspace": str(ref.workspace_dir) if ref.workspace_dir else None,
-            "preview": str(ref.preview_dir) if ref.preview_dir else None,
-            "release": str(ref.release_dir) if ref.release_dir else None,
-        }
-        detail["batches"] = self._batches(ref)
-        detail["runtime"] = self._runtime(ref)
-        detail["files"] = self._run_files(ref)
-        return detail
-
     # --------------------------------------------------------------- progress
 
-    def _checkpoint(self, ref: RunRef) -> Optional[Any]:
-        if ref.workspace_dir is None:
-            return None
-        return _read_json(ref.workspace_dir / "checkpoint.json")
-
-    def _progress(self, ref: RunRef) -> Dict[str, Any]:
-        payload = self._checkpoint(ref)
+    @staticmethod
+    def _progress(payload: Any) -> Dict[str, Any]:
         if not isinstance(payload, dict):
             return _missing("本次运行没有 checkpoint.json（可能全部命中 TM，未调用模型）")
         units = payload.get("units") or {}
@@ -482,68 +472,68 @@ class DashboardCollector:
             "percent": round(done * 100 / total, 1) if total else 0.0,
         }
 
-    def _batches(self, ref: RunRef) -> Dict[str, Any]:
-        payload = self._checkpoint(ref)
+    @staticmethod
+    def _batches(payload: Any) -> Dict[str, Any]:
         if not isinstance(payload, dict):
             return _missing("无 checkpoint.json")
         batches = payload.get("batches") or []
         grouped: Dict[str, dict] = {}
-        recent_events = []
+        recent_events = deque(maxlen=100)
         for index, batch in enumerate(batches):
             if not isinstance(batch, dict):
                 continue
             # schema v1 没有 batch_id；保持“一行就是一个批次”的兼容解释。
             batch_id = str(batch.get("batch_id") or f"legacy-{index}")
-            row = grouped.setdefault(
-                batch_id,
-                {
+            size = _batch_size(batch)
+            if batch_id not in grouped:
+                grouped[batch_id] = {
                     "index": index,
                     "batch_id": batch_id,
                     "state": "unknown",
                     "reason": "",
-                    "size": _batch_size(batch),
+                    "size": size,
                     "resource_path": batch.get("resource_path", ""),
                     "worker_id": batch.get("worker_id", ""),
                     "attempts": 0,
                     "input_tokens": 0,
                     "output_tokens": 0,
                     "updated_at": batch.get("timestamp"),
-                },
-            )
-            row["state"] = batch.get("state", "unknown")
-            row["reason"] = batch.get("reason", "") or row["reason"]
-            row["resource_path"] = batch.get("resource_path", "") or row["resource_path"]
-            row["worker_id"] = batch.get("worker_id", "") or row["worker_id"]
-            row["updated_at"] = batch.get("timestamp") or row["updated_at"]
-            row["input_tokens"] += int(batch.get("input_tokens") or 0)
-            row["output_tokens"] += int(batch.get("output_tokens") or 0)
-            if batch.get("state") == "submitted":
-                row["attempts"] += 1
-            recent_events.append(
-                {
-                    "index": index,
-                    "batch_id": batch_id,
-                    "state": batch.get("state", "unknown"),
-                    "resource_path": batch.get("resource_path", ""),
-                    "worker_id": batch.get("worker_id", ""),
-                    "size": _batch_size(batch),
-                    "input_tokens": int(batch.get("input_tokens") or 0),
-                    "output_tokens": int(batch.get("output_tokens") or 0),
-                    "reason": batch.get("reason", ""),
-                    "timestamp": batch.get("timestamp"),
                 }
-            )
-        rows = sorted(grouped.values(), key=lambda item: item["index"], reverse=True)
+            row = grouped[batch_id]
+            row["state"] = batch.get("state", "unknown")
+            for key in ("reason", "resource_path", "worker_id"):
+                row[key] = batch.get(key) or row[key]
+            row["updated_at"] = batch.get("timestamp") or row["updated_at"]
+            inputs = int(batch.get("input_tokens") or 0)
+            outputs = int(batch.get("output_tokens") or 0)
+            row["input_tokens"] += inputs
+            row["output_tokens"] += outputs
+            if row["state"] == "submitted":
+                row["attempts"] += 1
+            recent_events.append({
+                "index": index,
+                "batch_id": batch_id,
+                "state": row["state"],
+                "resource_path": batch.get("resource_path", ""),
+                "worker_id": batch.get("worker_id", ""),
+                "size": size,
+                "input_tokens": inputs,
+                "output_tokens": outputs,
+                "reason": batch.get("reason", ""),
+                "timestamp": batch.get("timestamp"),
+            })
+        # 按批次第一次出现的顺序倒排。
+        rows = list(reversed(grouped.values()))
         return {
             "available": True,
             "total": len(rows),
             "by_state": dict(Counter(row["state"] for row in rows)),
             "rows": rows,
-            "recent_events": list(reversed(recent_events[-100:])),
+            "recent_events": list(reversed(recent_events)),
         }
 
-    def _runtime(self, ref: RunRef) -> Dict[str, Any]:
-        payload = self._checkpoint(ref)
+    @staticmethod
+    def _runtime(payload: Any) -> Dict[str, Any]:
         if not isinstance(payload, dict):
             return _missing("尚无 checkpoint.json")
         metrics = payload.get("metrics") or {}
@@ -687,21 +677,19 @@ class DashboardCollector:
                 ).lower()
                 if needle not in haystack:
                     continue
-            rows.append(
-                {
-                    "severity": issue.get("severity"),
-                    "code": issue.get("code"),
-                    "label": QA_CODE_LABELS.get(str(issue.get("code")), ""),
-                    "message": issue.get("message"),
-                    "relative_path": issue.get("relative_path"),
-                    "stable_identity": issue.get("stable_identity"),
-                    "details": issue.get("details") or {},
-                    # 审查视图靠它区分「本次新译（零容忍）」与「存量债」。
-                    "provenance": issue.get("provenance", "unknown"),
-                }
-            )
+            rows.append(issue)
         window = rows[offset : offset + max(1, min(limit, 1000))]
-        return {"available": True, "total": len(rows), "offset": offset, "issues": window}
+        issues = [
+            {
+                "severity": issue.get("severity"),
+                "code": issue.get("code"),
+                "label": QA_CODE_LABELS.get(str(issue.get("code")), ""),
+                "message": issue.get("message"),
+                **_issue_context(issue),
+            }
+            for issue in window
+        ]
+        return {"available": True, "total": len(rows), "offset": offset, "issues": issues}
 
     # --------------------------------------------------------------- artifact
 
@@ -737,13 +725,12 @@ class DashboardCollector:
 
     def _run_files(self, ref: RunRef) -> List[Dict[str, Any]]:
         """列出本次运行可查看的文本产物。只收白名单后缀，避免把 zip/mo 也列进来。"""
-        allowed = {".json", ".csv", ".txt", ".log", ".md", ".yaml", ".yml"}
         rows: List[Dict[str, Any]] = []
         for root in (ref.workspace_dir, ref.preview_dir, ref.release_dir):
             if root is None:
                 continue
             for path in sorted(root.rglob("*")):
-                if not path.is_file() or path.suffix.lower() not in allowed:
+                if path.suffix.lower() not in _TEXT_SUFFIXES or not path.is_file():
                     continue
                 # 审查索引真机可达数 MB，而 read_text_file 是**尾读** 256 KB ——
                 # 在这里列出来，点开只会得到一段没有开头、没有表头的 JSON 碎片。
@@ -772,11 +759,9 @@ class DashboardCollector:
         except (OSError, ValueError):
             return None
         roots = [p for p in (self.workspace.resolve(), self.output.resolve()) if p.exists()]
-        if not any(self._is_within(target, root) for root in roots):
+        if not any(target.is_relative_to(root) for root in roots):
             return None
-        if not target.is_file() or target.suffix.lower() not in {
-            ".json", ".csv", ".txt", ".log", ".md", ".yaml", ".yml"
-        }:
+        if not target.is_file() or target.suffix.lower() not in _TEXT_SUFFIXES:
             return None
         try:
             size = target.stat().st_size
@@ -790,14 +775,6 @@ class DashboardCollector:
             "truncated": size > tail_bytes,
             "text": raw.decode("utf-8", errors="replace"),
         }
-
-    @staticmethod
-    def _is_within(candidate: Path, root: Path) -> bool:
-        try:
-            candidate.relative_to(root)
-        except ValueError:
-            return False
-        return True
 
     # ------------------------------------------------------------------ stage
 

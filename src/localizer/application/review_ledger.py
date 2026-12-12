@@ -1,24 +1,19 @@
-"""审查会话状态：哪些决定了、哪些落表了、光标在哪。
-
-它是决策日志的**派生索引**，不是权威 —— `rebuild_from_log()` 能从日志完整重建。
-之所以还要它：2000 个决策是跨天的作业，每次打开面板都从头重放全部事件太慢，
-而且「草稿」「跳过」「待议」这些状态需要一个可以直接查的形状。
-
-关键：`committed` 是**服务端**标记。分片提交里第 3 块失败时，操作者刷新页面后
-必须能分清哪 200 条已落表、哪 100 条没有 —— 否则就得重做 200 次判断。
-"""
+"""Rebuildable review state. Only server-confirmed writes are marked committed."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional
 from pathlib import Path
 
-from localizer.application.review_log import ReviewDecisionLog
+from localizer.application.review_log import ReviewDecisionLog, _RECOVERABLE_ACTIONS
 from localizer.infrastructure.atomic_io import AtomicIO
 
 SCHEMA_VERSION = 1
 
-# 一个目标的处置状态。顺序即优先级：后面的覆盖前面的。
+_ACTION_STATE = {
+    "draft": "draft", "revert": "reverted", "retire": "pending", "skip": "skipped", "defer": "deferred",
+    **dict.fromkeys(_RECOVERABLE_ACTIONS, "committed"),
+}
 STATES = ("pending", "skipped", "deferred", "draft", "committed", "reverted")
 
 
@@ -43,9 +38,7 @@ class ReviewLedger:
             raise ValueError(
                 f"review ledger {target}: unsupported schema_version {version!r}"
             )
-        return cls(
-            target, dict(payload.get("items") or {}), payload.get("cursor")
-        )
+        return cls(target, dict(payload.get("items") or {}), payload.get("cursor"))
 
     def save(self) -> Path:
         return AtomicIO.write_json(
@@ -98,25 +91,11 @@ class ReviewLedger:
         """从 append-only 日志重建。日志是权威，ledger 随时可以扔掉重来。"""
         ledger = cls(Path(path), {})
         for event in log.read_all():
+            state = _ACTION_STATE.get(event.action)
+            if state is None:
+                continue
+            # A mark without translation keeps the previous draft or committed text.
+            text = event.translation if state in {"draft", "committed"} else None
             for target in event.targets:
-                if event.action == "draft":
-                    ledger.mark(
-                        target, "draft",
-                        decision_id=event.decision_id,
-                        translation=event.translation,
-                    )
-                elif event.action in {"commit", "unify", "accept_debt"}:
-                    ledger.mark(
-                        target, "committed",
-                        decision_id=event.decision_id,
-                        translation=event.translation,
-                    )
-                elif event.action == "revert":
-                    ledger.mark(target, "reverted", decision_id=event.decision_id)
-                elif event.action == "retire":
-                    ledger.mark(target, "pending", decision_id=event.decision_id)
-                elif event.action == "skip":
-                    ledger.mark(target, "skipped", decision_id=event.decision_id)
-                elif event.action == "defer":
-                    ledger.mark(target, "deferred", decision_id=event.decision_id)
+                ledger.mark(target, state, decision_id=event.decision_id, translation=text)
         return ledger

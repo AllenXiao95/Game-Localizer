@@ -29,14 +29,17 @@ from .tasks import TaskProfileStore, TaskService
 
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
 
-# 允许 POST 的路由。白名单是这一层唯一的准入判据 —— 加路由必须在这里登记。
+# 任务方法名和成功状态来自固定白名单，不能由请求指定方法名。
+_TASK_POSTS = {
+    "/api/task-profiles": ("save_profile", HTTPStatus.CREATED),
+    "/api/tasks/preflight": ("preflight", HTTPStatus.OK),
+    "/api/tasks/confirm-stale": ("confirm_stale", HTTPStatus.OK),
+    "/api/tasks/run": ("submit", HTTPStatus.ACCEPTED),
+    "/api/tasks/rebuild": ("submit_rebuild", HTTPStatus.ACCEPTED),
+    "/api/tasks/publish": ("submit_publish", HTTPStatus.ACCEPTED),
+}
 _POST_ROUTES = {
-    "/api/task-profiles",
-    "/api/tasks/preflight",
-    "/api/tasks/confirm-stale",
-    "/api/tasks/run",
-    "/api/tasks/rebuild",
-    "/api/tasks/publish",
+    *_TASK_POSTS,
     "/api/review/recheck",
     "/api/review/decisions",
     "/api/review/commit",
@@ -101,13 +104,9 @@ class _Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         except ValueError as exc:
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.BAD_REQUEST,
-            )
+            self._error(exc, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # 面板不应该因为单个视图异常而整体挂掉
-            self._json({"error": type(exc).__name__, "message": str(exc)},
-                       status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            self._error(exc, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -134,31 +133,12 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("request body must be a JSON object")
             self._activate_variant(payload.get("variant"))
-            if route == "/api/task-profiles":
-                result = self.tasks.save_profile(payload)
-                self._json(result, status=HTTPStatus.CREATED)
-            elif route == "/api/tasks/preflight":
-                result = self.tasks.preflight(payload)
-                self._json(result)
-            elif route == "/api/tasks/confirm-stale":
-                result = self.tasks.confirm_stale(payload)
-                self._json(
-                    result,
-                    status=(
-                        HTTPStatus.ACCEPTED
-                        if result.get("task") is not None
-                        else HTTPStatus.OK
-                    ),
-                )
-            elif route == "/api/tasks/run":
-                result = self.tasks.submit(payload)
-                self._json(result, status=HTTPStatus.ACCEPTED)
-            elif route == "/api/tasks/rebuild":
-                result = self.tasks.submit_rebuild(payload)
-                self._json(result, status=HTTPStatus.ACCEPTED)
-            elif route == "/api/tasks/publish":
-                result = self.tasks.submit_publish(payload)
-                self._json(result, status=HTTPStatus.ACCEPTED)
+            if route in _TASK_POSTS:
+                method, status = _TASK_POSTS[route]
+                result = getattr(self.tasks, method)(payload)
+                if method == "confirm_stale" and result.get("task") is not None:
+                    status = HTTPStatus.ACCEPTED
+                self._json(result, status=status)
             else:
                 self._review_post(route, payload)
         except _PayloadTooLarge as exc:
@@ -176,25 +156,16 @@ class _Handler(BaseHTTPRequestHandler):
             )
         except (ReviewConflict, LogRevisionMismatch) as exc:
             # 冲突不是失败：有运行在跑，或者别人先提交了。重新读一遍再来。
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.CONFLICT,
-            )
+            self._error(exc, HTTPStatus.CONFLICT)
         except ReviewUnavailable as exc:
             self._json(
                 {"error": "review_unavailable", "message": str(exc)},
                 status=HTTPStatus.NOT_FOUND,
             )
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.BAD_REQUEST,
-            )
+            self._error(exc, HTTPStatus.BAD_REQUEST)
         except Exception as exc:
-            self._json(
-                {"error": type(exc).__name__, "message": str(exc)},
-                status=HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
+            self._error(exc, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _drain_bounded(self, limit: int) -> None:
         """读走并丢弃至多 `limit + _DRAIN_MARGIN` 字节。"""
@@ -217,72 +188,58 @@ class _Handler(BaseHTTPRequestHandler):
             status=HTTPStatus.METHOD_NOT_ALLOWED,
         )
 
+    def _respond(self, payload, missing: str) -> None:
+        if payload is None:
+            self._json({"error": "not_found", "message": missing}, status=HTTPStatus.NOT_FOUND)
+        else:
+            self._json(payload)
+
     def _review_get(self, run_id: str, tail: str, params: dict) -> None:
         service = self.review
         if service is None:
-            self._json(
-                {"available": False, "reason": "审查视图只在回环地址上启用"},
-            )
+            self._json({"available": False, "reason": "审查视图只在回环地址上启用"})
             return
         view = tail[len("review"):].lstrip("/")
         try:
             if not view or view == "session":
-                self._json(service.session(run_id))
+                result = service.session(run_id)
             elif view == "glossary":
-                self._json(service.glossary_clusters(run_id))
+                result = service.glossary_clusters(run_id)
             elif view == "glossary-units":
-                self._json(
-                    service.glossary_units(
-                        run_id, self._single(params, "cluster_id") or ""
-                    )
-                )
+                result = service.glossary_units(run_id, self._single(params, "cluster_id") or "")
             elif view == "groups":
                 majority = self._single(params, "has_majority")
-                self._json(
-                    service.groups(
-                        run_id,
-                        limit=self._int(params, "limit", 100),
-                        offset=self._int(params, "offset", 0),
-                        has_majority=None if majority is None else majority == "1",
-                        query=self._single(params, "q") or "",
-                    )
+                result = service.groups(
+                    run_id,
+                    limit=self._int(params, "limit", 100),
+                    offset=self._int(params, "offset", 0),
+                    has_majority=None if majority is None else majority == "1",
+                    query=self._single(params, "q") or "",
                 )
             elif view == "units":
-                self._json(
-                    service.units(
-                        run_id,
-                        code=self._single(params, "code") or "empty_translation",
-                        limit=self._int(params, "limit", 200),
-                        offset=self._int(params, "offset", 0),
-                    )
+                result = service.units(
+                    run_id,
+                    code=self._single(params, "code") or "empty_translation",
+                    limit=self._int(params, "limit", 200),
+                    offset=self._int(params, "offset", 0),
                 )
             elif view == "unit":
-                payload = service.unit(
-                    run_id, self._single(params, "stable_identity") or ""
-                )
-                if payload is None:
-                    self._json(
-                        {"error": "not_found", "message": "该词条不在本次运行的审查索引里"},
-                        status=HTTPStatus.NOT_FOUND,
-                    )
-                else:
-                    self._json(payload)
+                unit = service.unit(run_id, self._single(params, "stable_identity") or "")
+                self._respond(unit, "该词条不在本次运行的审查索引里")
+                return
             elif view == "decisions":
-                self._json(
-                    service.decisions(run_id, limit=self._int(params, "limit", 100))
-                )
+                result = service.decisions(run_id, limit=self._int(params, "limit", 100))
             elif view == "recovery":
-                self._json(
-                    recovery_operations(
-                        service,
-                        run_id,
-                        action=self._single(params, "action") or "unify",
-                        limit=self._int(params, "limit", 100),
-                    )
+                result = recovery_operations(
+                    service,
+                    run_id,
+                    action=self._single(params, "action") or "unify",
+                    limit=self._int(params, "limit", 100),
                 )
             else:
-                self._json({"error": "not_found", "message": view},
-                           status=HTTPStatus.NOT_FOUND)
+                self._respond(None, view)
+                return
+            self._json(result)
         except ReviewUnavailable as exc:
             self._json({"available": False, "reason": str(exc)})
 
@@ -294,71 +251,46 @@ class _Handler(BaseHTTPRequestHandler):
         run_id = str(payload.get("run_id", ""))
         revision = payload.get("expected_log_revision")
         if route == "/api/review/recheck":
-            self._json(
-                service.recheck(
-                    run_id,
-                    dict(payload.get("edits") or {}),
-                    scope=payload.get("scope"),
-                )
-            )
-        elif route == "/api/review/decisions":
-            self._json(
-                service.mark(
-                    run_id,
-                    list(payload.get("items") or []),
-                    expected_log_revision=revision,
-                )
-            )
-        elif route == "/api/review/commit":
-            outcome = service.commit(
+            self._json(service.recheck(
+                run_id, dict(payload.get("edits") or {}), scope=payload.get("scope"),
+            ))
+            return
+        if route == "/api/review/decisions":
+            self._json(service.mark(
+                run_id, list(payload.get("items") or []), expected_log_revision=revision,
+            ))
+            return
+
+        audit = {"reason": str(payload.get("reason", "")), "expected_log_revision": revision}
+        if route == "/api/review/commit":
+            result = service.commit(
                 run_id,
                 dict(payload.get("edits") or {}),
-                reason=str(payload.get("reason", "")),
-                expected_log_revision=revision,
+                **audit,
                 accepted_debt=payload.get("accepted_debt"),
                 allow_remote_override=bool(payload.get("allow_remote_override")),
-            )
-            self._json(outcome.as_dict())
+            ).as_dict()
         elif route == "/api/review/unify":
-            outcome = service.unify(
+            result = service.unify(
                 run_id,
                 str(payload.get("group_id", "")),
                 str(payload.get("translation", "")),
-                reason=str(payload.get("reason", "")),
-                expected_log_revision=revision,
+                **audit,
                 allow_remote_override=bool(payload.get("allow_remote_override")),
-            )
-            self._json(outcome.as_dict())
+            ).as_dict()
         elif route == "/api/review/unify-majorities":
-            self._json(
-                service.unify_majorities(
-                    run_id,
-                    reason=str(payload.get("reason", "")),
-                    expected_log_revision=revision,
-                )
-            )
+            result = service.unify_majorities(run_id, **audit)
         elif route == "/api/review/glossary-exclude":
-            self._json(
-                service.exclude_glossary_scope(
-                    run_id,
-                    str(payload.get("cluster_id", "")),
-                    str(payload.get("path_glob", "")),
-                    reason=str(payload.get("reason", "")),
-                    expected_log_revision=revision,
-                )
+            result = service.exclude_glossary_scope(
+                run_id, str(payload.get("cluster_id", "")), str(payload.get("path_glob", "")),
+                **audit,
             )
         elif route == "/api/review/revert":
-            self._json(
-                safe_revert(
-                    service,
-                    run_id,
-                    list(payload.get("decision_ids") or []),
-                    reason=str(payload.get("reason", "")),
-                    expected_log_revision=revision,
-                )
-            )
+            result = safe_revert(service, run_id, list(payload.get("decision_ids") or []), **audit)
         else:  # pragma: no cover —— 白名单已经挡住
             self._method_not_allowed()
+            return
+        self._json(result)
 
     def do_PUT(self) -> None:  # noqa: N802
         self._method_not_allowed()
@@ -370,59 +302,34 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch(self, route: str, params: dict) -> None:
         if route == "/":
             self._static("index.html", "text/html; charset=utf-8")
-            return
-        if route == "/api/overview":
+        elif route == "/api/overview":
             self._json(self.collector.overview())
-            return
-        if route == "/api/runs":
+        elif route == "/api/runs":
             self._json({"runs": self.collector.list_runs()})
-            return
-        if route == "/api/task-profiles":
-            self._json(
-                {
-                    "enabled": self.tasks is not None,
-                    "profiles": self.tasks.list_profiles() if self.tasks else [],
-                }
-            )
-            return
-        if route == "/api/tasks":
-            self._json(
-                {
-                    "enabled": self.tasks is not None,
-                    "tasks": self.tasks.list_tasks() if self.tasks else [],
-                }
-            )
-            return
-        if route == "/api/tasks/stale-formal":
+        elif route == "/api/task-profiles":
+            self._json({
+                "enabled": self.tasks is not None,
+                "profiles": self.tasks.list_profiles() if self.tasks else [],
+            })
+        elif route == "/api/tasks":
+            self._json({
+                "enabled": self.tasks is not None,
+                "tasks": self.tasks.list_tasks() if self.tasks else [],
+            })
+        elif route == "/api/tasks/stale-formal":
             if self.tasks is None:
                 self._method_not_allowed()
-                return
-            self._json(
-                self.tasks.stale_for_run(self._single(params, "run_id") or "")
-            )
-            return
-        if route.startswith("/api/tasks/"):
-            task_id = unquote(route[len("/api/tasks/"):])
-            payload = self.tasks.task(task_id) if self.tasks else None
-            if payload is None:
-                self._json({"error": "not_found", "message": "未知任务"},
-                           status=HTTPStatus.NOT_FOUND)
             else:
-                self._json(payload)
-            return
-        if route == "/api/file":
+                self._json(self.tasks.stale_for_run(self._single(params, "run_id") or ""))
+        elif route.startswith("/api/tasks/"):
+            task_id = unquote(route[len("/api/tasks/"):])
+            self._respond(self.tasks.task(task_id) if self.tasks else None, "未知任务")
+        elif route == "/api/file":
             raw = self._single(params, "path")
             payload = self.collector.read_text_file(unquote(raw)) if raw else None
-            if payload is None:
-                self._json({"error": "not_found",
-                            "message": "文件不存在或不在工作区/输出目录内"},
-                           status=HTTPStatus.NOT_FOUND)
-                return
-            self._json(payload)
-            return
-        if route.startswith("/api/runs/"):
-            rest = route[len("/api/runs/"):]
-            run_id, _, tail = rest.partition("/")
+            self._respond(payload, "文件不存在或不在工作区/输出目录内")
+        elif route.startswith("/api/runs/"):
+            run_id, _, tail = route[len("/api/runs/"):].partition("/")
             run_id = unquote(run_id)
             if tail.startswith("review"):
                 self._review_get(run_id, tail, params)
@@ -440,13 +347,9 @@ class _Handler(BaseHTTPRequestHandler):
                 payload = self.collector.run_detail(run_id)
             else:
                 payload = None
-            if payload is None:
-                self._json({"error": "not_found", "message": f"未知运行：{run_id}"},
-                           status=HTTPStatus.NOT_FOUND)
-                return
-            self._json(payload)
-            return
-        self._json({"error": "not_found", "message": route}, status=HTTPStatus.NOT_FOUND)
+            self._respond(payload, f"未知运行：{run_id}")
+        else:
+            self._respond(None, route)
 
     def _activate_variant(self, value: object) -> None:
         requested = str(value or self._default_variant).strip()
@@ -475,6 +378,9 @@ class _Handler(BaseHTTPRequestHandler):
             return default
 
     # ----------------------------------------------------------------- render
+
+    def _error(self, exc: Exception, status: HTTPStatus) -> None:
+        self._json({"error": type(exc).__name__, "message": str(exc)}, status=status)
 
     def _json(self, payload, status: HTTPStatus = HTTPStatus.OK) -> None:
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
@@ -530,6 +436,12 @@ class DashboardBindError(RuntimeError):
 
 
 class DashboardServer:
+    handler_class = _Handler
+    review_service_class = ReviewService
+
+    def _review_options(self) -> dict:
+        return {}
+
     def __init__(self, collector: DashboardCollector, host: str = "127.0.0.1",
                  port: int = 8765, enable_tasks: Optional[bool] = None) -> None:
         self.collector = collector
@@ -539,7 +451,7 @@ class DashboardServer:
             except ValueError:
                 loopback = host.lower() == "localhost"
             enable_tasks = loopback
-        self.collectors = self._variant_collectors(collector)
+        self.collectors, base_workspace = self._variant_scopes(collector)
         self.default_variant = collector.config.active_variant
         if not self.collectors.get(self.default_variant):
             self.default_variant = ""
@@ -551,7 +463,6 @@ class DashboardServer:
             if enable_tasks
             else None
         )
-        base_workspace = self._base_workspace(collector)
         shared_profiles = TaskProfileStore(base_workspace) if enable_tasks else None
         self._tm_maintenance_lock = threading.RLock()
         self.task_services = {
@@ -568,11 +479,12 @@ class DashboardServer:
 
         # 审查与文件读取仍按 variant 隔离；忙碌判据则覆盖所有变体。
         self.reviews = {
-            name: ReviewService(
+            name: self.review_service_class(
                 item.config,
                 output_root=item.output,
                 workspace_root=item.workspace,
                 is_busy=self._tasks_busy,
+                **self._review_options(),
             )
             for name, item in self.collectors.items()
         } if enable_tasks else {}
@@ -581,7 +493,7 @@ class DashboardServer:
             self._httpd = ThreadingHTTPServer(
                 (host, port),
                 partial(
-                    _Handler,
+                    self.handler_class,
                     collectors=self.collectors,
                     task_services=self.task_services,
                     reviews=self.reviews,
@@ -589,10 +501,7 @@ class DashboardServer:
                 ),
             )
         except OSError as exc:
-            for service in self.task_services.values():
-                service.shutdown()
-            if self._task_executor is not None:
-                self._task_executor.shutdown(wait=False, cancel_futures=False)
+            self._stop_tasks()
             # Windows 上 10013/10048 很常见：Hyper-V、WSL 或 WinNAT 会成段保留动态端口，
             # 报出来的却是「权限不足」，很容易被误判成要管理员权限。
             raise DashboardBindError(
@@ -609,36 +518,20 @@ class DashboardServer:
 
         TM 是单写者，而且跑到一半的运行会读到半截数据。
         """
-        if not self.task_services:
-            return False
-        return any(
-            str(task.get("status")) in {"queued", "running"}
-            for service in self.task_services.values()
-            for task in service.list_tasks()
-        )
+        return any(service._local_busy() for service in self.task_services.values())
 
     @staticmethod
-    def _variant_collectors(
-        collector: DashboardCollector,
-    ) -> Dict[str, DashboardCollector]:
+    def _variant_scopes(collector: DashboardCollector) -> tuple[dict[str, DashboardCollector], Path]:
         variants = collector.config.paths.variants
         if not variants:
-            return {"": collector}
-        # build_collector 来自真实 project.yaml；重新加载未投影配置，避免在已经
-        # 追加了 /live 的 workspace 上再次 for_variant('pts') 变成 /live/pts。
+            return {"": collector}, Path(collector.config.paths.workspace)
+        # 各变体和共享预设来自同一份未投影配置，避免重复追加 /live/pts。
         base = load_project_config(collector.config_path)
-        return {
-            name: DashboardCollector(
-                base.for_variant(name), collector.config_path, collector.repo_root
-            )
+        collectors = {
+            name: DashboardCollector(base.for_variant(name), collector.config_path, collector.repo_root)
             for name in sorted(variants)
         }
-
-    @staticmethod
-    def _base_workspace(collector: DashboardCollector) -> Path:
-        if not collector.config.paths.variants:
-            return Path(collector.config.paths.workspace)
-        return Path(load_project_config(collector.config_path).paths.workspace)
+        return collectors, Path(base.paths.workspace)
 
     @property
     def address(self) -> Tuple[str, int]:
@@ -657,14 +550,17 @@ class DashboardServer:
     def serve_forever(self) -> None:
         self._httpd.serve_forever()
 
-    def stop(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            self._httpd.shutdown()
-        self._httpd.server_close()
+    def _stop_tasks(self) -> None:
         for service in self.task_services.values():
             service.shutdown()
         if self._task_executor is not None:
             self._task_executor.shutdown(wait=False, cancel_futures=False)
+
+    def stop(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self._httpd.shutdown()
+        self._httpd.server_close()
+        self._stop_tasks()
         if self._thread is not None:
             self._thread.join(timeout=5)
 
@@ -714,9 +610,11 @@ def build_collector(
 
 def serve(config_path: Path, *, host: str = "127.0.0.1", port: int = 8765,
           repo_root: Optional[Path] = None, variant: Optional[str] = None) -> None:
-    server = DashboardServer(
-        build_collector(config_path, repo_root, variant=variant), host, port
-    )
+    collector = build_collector(config_path, repo_root, variant=variant)
+    _run_server(DashboardServer(collector, host, port))
+
+
+def _run_server(server: DashboardServer) -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:

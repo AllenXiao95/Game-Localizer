@@ -1,13 +1,4 @@
-"""人工决策的**权威**记录：append-only 的决策日志。
-
-为什么 TM 不能当权威：`tm_entries` 没有 author、没有 reason、没有前像、没有
-audit —— 它只知道「这条译文现在是什么」，不知道「谁在什么时候把什么改成了
-什么、为什么」。而这正是把一个只读观测面板变成可编辑面板时**唯一**必须补上的
-东西。TM 是这份日志的**可重放投影**，不是反过来。
-
-日志按月分片。`glossary.py` 的 audit.jsonl 是「读全文 + 拼接 + 整体重写」，
-2000 条决策下那会变成每次写入都重写一个几 MB 的文件；这里改成真正的追加。
-"""
+"""The append-only Review log is authoritative. Replay monthly shards in write order."""
 from __future__ import annotations
 
 import json
@@ -20,25 +11,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-# v1 的 JSON 形状允许新增有默认值的字段。旧事件没有 `after` 时仍按空映射读取，
-# 因此这次只是向后兼容扩展，不需要把既有月分片整体迁移到 v2。
 SCHEMA_VERSION = 1
-
-# 决策事件的动作。intentional_variant 与 draft/skip/defer 一样不写 TM；
-# 它只记录“这组精确坐标允许存在语境差异”，供后续 run 的 Review 投影消费。
-ACTIONS = {
-    "draft",       # 草稿：操作者填了译文但还没提交
-    "commit",      # 落表：写 TM
-    "unify",       # 一键统一：为组内每个成员各写一行
-    "glossary",    # 术语变更：改译名 / 加 exclude_scope / 降级
-    "accept_debt", # 明知有 error 仍放行，必须带 reason
-    "retire",      # 删掉面板自己写的行，交回模型重译
-    "revert",      # 撤销：按前像还原
-    "skip",        # 跳过（不处理）
-    "defer",       # 待议
-    "intentional_variant", # 同源组语境差异确认：只进日志，不改 QA/TM/glossary
-}
-
+_RECOVERABLE_ACTIONS = {"commit", "unify", "accept_debt"}
+_TM_MUTATION_ACTIONS = _RECOVERABLE_ACTIONS | {"retire", "revert"}
+# An intentional variant acknowledges the group in the log without writing TM.
+ACTIONS = _TM_MUTATION_ACTIONS | {"draft", "glossary", "skip", "defer", "intentional_variant"}
 EMPTY_REVISION = "0:0000000000000000"
 
 
@@ -57,9 +34,7 @@ class ReviewDecisionEvent:
     # 完整前像：{stable_identity: 行的全部列 或 None（当时不存在）}。
     # 只存「改了什么」是不够的 —— 撤销要能把行还原成一模一样。
     before: Mapping[str, Optional[Mapping[str, Any]]] = field(default_factory=dict)
-    # 新事件同时记录完整后像。Recovery 的 freshness 判据优先直接比较
-    # `current == after`；旧事件没有该字段时才退回 ReviewIndex / before-image
-    # compatibility proof。它不改变 TM 的 authority：日志仍是权威，TM 仍是投影。
+    # Older v1 events lack the after-image and rely on ReviewIndex or a matching before-image.
     after: Mapping[str, Optional[Mapping[str, Any]]] = field(default_factory=dict)
     details: Mapping[str, Any] = field(default_factory=dict)
     actor: Mapping[str, str] = field(default_factory=dict)
@@ -78,10 +53,12 @@ class ReviewDecisionEvent:
                 self, "decided_at", datetime.now(timezone.utc).isoformat()
             )
 
+    def _payload(self):
+        return {"schema_version": SCHEMA_VERSION, **vars(self)}
+
     def to_line(self) -> str:
-        payload = {"schema_version": SCHEMA_VERSION, **asdict(self)}
-        payload["targets"] = list(self.targets)
-        return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        # JSON already encodes tuples as arrays, including targets.
+        return json.dumps(self._payload(), ensure_ascii=False, sort_keys=True, default=asdict)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "ReviewDecisionEvent":
@@ -93,17 +70,18 @@ class ReviewDecisionEvent:
                 f"supported: {SCHEMA_VERSION}"
             )
         data["targets"] = tuple(data.get("targets") or ())
-        # 2026-09-03 之前的 v1 事件没有 after；保持原日志可直接读取。
-        data.setdefault("after", {})
         return cls(**data)
 
 
-class ReviewDecisionLog:
-    """按月分片的 append-only 日志。
+def _check_revision(current: str, expected: Optional[str]) -> None:
+    if expected is not None and expected != current:
+        raise LogRevisionMismatch(
+            f"review log changed since you read it (expected {expected}, now {current}); reload and retry"
+        )
 
-    `path` 是**基准文件名**（例如 `projects/my-game/review/decisions.jsonl`），
-    实际分片是同目录下的 `decisions-YYYYMM.jsonl`。
-    """
+
+class ReviewDecisionLog:
+    """A base name like decisions.jsonl selects decisions-YYYYMM.jsonl shards."""
 
     _LOCK = threading.RLock()
 
@@ -112,8 +90,6 @@ class ReviewDecisionLog:
         self.directory = self.path.parent
         self.stem = self.path.stem
         self.suffix = self.path.suffix or ".jsonl"
-
-    # ------------------------------------------------------------------ shards
 
     def shards(self) -> List[Path]:
         if not self.directory.is_dir():
@@ -125,54 +101,61 @@ class ReviewDecisionLog:
         month = when[:7].replace("-", "")
         return self.directory / f"{self.stem}-{month}{self.suffix}"
 
-    # ---------------------------------------------------------------- revision
+    def _visible_ids(self, events: Sequence[ReviewDecisionEvent]) -> set[str]:
+        """On append failure, read each affected shard once. Do not hide read errors."""
+        expected = {event.decision_id: event for event in events}
+        found = set()
+        with self._LOCK:
+            for path in {self._shard_for(event.decided_at) for event in events}:
+                try:
+                    with path.open(encoding="utf-8") as stream:
+                        for line in stream:
+                            if not line.strip():
+                                continue
+                            item = json.loads(line)
+                            key = item["decision_id"]
+                            if key in expected:
+                                if key in found or item != json.loads(expected[key].to_line()):
+                                    raise ValueError(f"ambiguous review decision: {key}")
+                                found.add(key)
+                except FileNotFoundError:
+                    pass
+        return found
 
     def revision(self) -> str:
-        """当前日志版本。用于乐观并发：提交时带上你读到的那个。
-
-        用「总条数 + 最后一行摘要」而不是整文件哈希 —— 后者在 2000 条决策下
-        每次校验都要重读全部分片。
-        """
+        """Count nonblank lines and hash the exact last line, retaining CR in CRLF files."""
         total = 0
         last = b""
         for shard in self.shards():
+            # Commit the count only for a fully readable shard.
+            count = 0
             try:
-                raw = shard.read_bytes()
+                with shard.open("rb") as stream:
+                    for line in stream:
+                        if line.strip():
+                            count += 1
+                            tail = line
             except OSError:
                 continue
-            lines = [line for line in raw.split(b"\n") if line.strip()]
-            total += len(lines)
-            if lines:
-                last = lines[-1]
-        if not total:
-            return EMPTY_REVISION
-        return f"{total}:{sha256(last).hexdigest()[:16]}"
-
-    # -------------------------------------------------------------------- read
+            if count:
+                total += count
+                last = tail.removesuffix(b"\n")
+        return f"{total}:{sha256(last).hexdigest()[:16]}" if total else EMPTY_REVISION
 
     def read_all(self) -> List[ReviewDecisionEvent]:
-        """按**写入顺序**返回全部事件。
-
-        刻意不按 `decided_at` 重排：日志是 append-only，文件顺序就是真相。
-        时间戳只有微秒精度，批量操作里同一微秒写入多条是常态，用
-        `(decided_at, decision_id)` 排序会让并列事件被随机 uuid 打乱 ——
-        而重放顺序直接决定 ledger 的最终状态（先 commit 后 revert 与
-        先 revert 后 commit 是两个不同的结果）。分片按月份文件名排序，
-        天然是时间序。
-        """
+        """Preserve append order, including ties in decided_at, for deterministic replay."""
         events: List[ReviewDecisionEvent] = []
         for shard in self.shards():
             try:
                 text = shard.read_text(encoding="utf-8")
             except OSError:
                 continue
-            for line in text.splitlines():
+            # U+0085, U+2028 and U+2029 are valid inside a translated string.
+            for line in text.split("\n"):
                 if not line.strip():
                     continue
                 events.append(ReviewDecisionEvent.from_payload(json.loads(line)))
         return events
-
-    # ------------------------------------------------------------------ append
 
     def append(
         self,
@@ -180,21 +163,12 @@ class ReviewDecisionLog:
         *,
         expected_revision: Optional[str] = None,
     ) -> str:
-        """追加事件，返回新的 revision。
-
-        `expected_revision` 不为 None 时做乐观并发校验：不匹配就拒绝整批，
-        一条都不写。这样两个人同时在面板上操作时，后提交的那个会被明确挡下、
-        看到「日志已变更，请刷新」，而不是静默覆盖对方的判断。
-        """
+        """Check the whole batch under the writer lock, then append and fsync each shard."""
         if not events:
             return self.revision()
         with self._LOCK:
-            current = self.revision()
-            if expected_revision is not None and expected_revision != current:
-                raise LogRevisionMismatch(
-                    f"review log changed since you read it "
-                    f"(expected {expected_revision}, now {current}); reload and retry"
-                )
+            if expected_revision is not None:
+                _check_revision(self.revision(), expected_revision)
             self.directory.mkdir(parents=True, exist_ok=True)
             by_shard: Dict[Path, List[str]] = {}
             for event in events:
@@ -202,9 +176,13 @@ class ReviewDecisionLog:
                     event.to_line()
                 )
             for shard, lines in by_shard.items():
-                # 真正的追加：不读全文、不重写。O(1) 而不是 O(已有条数)。
-                with open(shard, "a", encoding="utf-8", newline="\n") as handle:
-                    handle.write("\n".join(lines) + "\n")
+                with open(shard, "a+b") as handle:
+                    # A crash can leave a whole JSON object missing just the final LF.
+                    if handle.tell():
+                        handle.seek(-1, os.SEEK_END)
+                        if handle.read(1) != b"\n":
+                            handle.write(b"\n")
+                    handle.write(("\n".join(lines) + "\n").encode("utf-8"))
                     handle.flush()
                     os.fsync(handle.fileno())
             return self.revision()

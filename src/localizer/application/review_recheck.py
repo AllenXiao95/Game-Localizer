@@ -1,19 +1,10 @@
-"""面板内的即时重校验（T0/T1）。
-
-这是全案最容易造假绿灯的地方，所以结果对象**强制**携带 `authoritative=False`
-与 `not_evaluated`：它算的是「这条编辑本身还有没有问题」，**不是**「release 能不能
-发」。闸门结论只来自换新 `run_id` 的整轮运行。
-
-判据不自己实现，一律走 `LocalBuildPipeline.inspect_unit` —— 两份判据一旦漂移，
-面板就会说「我这里是绿的」而构建期照样阻断。
-"""
+"""Immediate Review feedback reuses build checks. Only a full build can authorize release."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from hashlib import sha256
+from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from localizer.application.review_index import ReviewIndex
+from localizer.application.review_index import ReviewIndex, _digest
 from localizer.domain.translation_unit import TranslationUnit
 
 # 面板算不了的东西。写进每一份响应体，UI 必须原样显示。
@@ -24,8 +15,11 @@ NOT_EVALUATED = (
 )
 
 
-def _digest(text: str) -> str:
-    return sha256(text.encode("utf-8")).hexdigest()[:16]
+_EMPTY_TRANSLATION = _digest("")
+
+
+def _divergent(counts):
+    return sum(1 for key, count in counts.items() if count and key != _EMPTY_TRANSLATION) > 1
 
 
 @dataclass(frozen=True)
@@ -126,7 +120,8 @@ class ReviewRechecker:
         *,
         scope: Optional[str] = None,
     ) -> RecheckResult:
-        limit = self.scope_identities(scope)
+        scoped = self.scope_identities(scope)
+        limit = set(scoped) if scoped is not None else None
         verdicts: List[UnitVerdict] = []
         unknown: List[str] = []
         for identity, text in sorted(edits.items()):
@@ -140,7 +135,7 @@ class ReviewRechecker:
         return RecheckResult(
             tuple(verdicts),
             self.consistency_delta(edits),
-            unknown_identities=tuple(sorted(unknown)),
+            unknown_identities=tuple(unknown),
         )
 
     def _check_one(
@@ -159,19 +154,9 @@ class ReviewRechecker:
         inspection = self.pipeline.inspect_unit(
             unit, text, payload.get("provenance", "unknown")
         )
-        # 两端都必须把「空译文时被压掉的判据」算进来（R03）。
-        #
-        # 空译文只上报 empty_translation，其余判据的结果放在边车的
-        # `suppressed_codes` 里。只看 `codes` 会把组内**既有**的术语违规
-        # 算成本次新引入 —— 一键统一到组内已有译法时 commit 直接抛异常，
-        # 而 unify() 连 accepted_debt 都没有，操作者没有任何出口。
-        #
-        # `now` 同样要并：编辑之后仍然是空译文时，那些判据依旧成立，
-        # 只是照样不上报；不并进来会被误判成"已修复"。
-        now = {record.code for record in inspection.records}
-        now |= set(inspection.suppressed_codes)
-        was = set(payload.get("codes") or ())
-        was |= set(payload.get("suppressed_codes") or ())
+        # R03: compare suppressed checks on both sides of an empty translation.
+        now = {record.code for record in inspection.records} | set(inspection.suppressed_codes)
+        was = set(payload.get("codes") or ()) | set(payload.get("suppressed_codes") or ())
         return UnitVerdict(
             stable_identity=identity,
             judged_text=inspection.text,
@@ -183,17 +168,11 @@ class ReviewRechecker:
         )
 
     def consistency_delta(self, edits: Mapping[str, str]) -> ConsistencyDelta:
-        """同源多译的增量判断，用 `source_buckets` 做到精确。
-
-        桶覆盖**全量**单元，所以这里能回答「你这次编辑刚刚新造出一条同源分歧」——
-        那是最容易被忽略的回归：你把 A 统一了，顺手改的 B 却制造了新的分歧。
-        """
+        """Compare only changed source buckets, preserving the immutable original counts."""
         buckets = self.index.source_buckets
         if not buckets:
             return ConsistencyDelta()
-        # 复制受影响的桶，套用编辑之后重新数。
-        touched: Dict[str, Dict[str, int]] = {}
-        before: Dict[str, Dict[str, int]] = {}
+        touched = {}
         for identity, text in edits.items():
             payload = self.index.units.get(identity)
             if payload is None:
@@ -202,29 +181,18 @@ class ReviewRechecker:
             bucket = buckets.get(key)
             if bucket is None:
                 continue
-            counts = touched.get(key)
-            if counts is None:
-                counts = dict(bucket.get("t") or {})
-                touched[key] = counts
-                before[key] = dict(counts)
-            old = _digest(payload.get("translation") or "")
-            new = _digest(text)
+            if key not in touched:
+                touched[key] = dict(bucket.get("t") or {})
+            counts = touched[key]
+            old, new = _digest(payload.get("translation") or ""), _digest(text)
             if counts.get(old):
                 counts[old] -= 1
-                if counts[old] == 0:
-                    del counts[old]
             counts[new] = counts.get(new, 0) + 1
 
         resolved, introduced = [], []
-        for key, counts in touched.items():
-            def variants(mapping):
-                # 空译文不算一个「译法」—— 与 QA 记录的口径一致。
-                return {k for k, v in mapping.items() if v and k != _digest("")}
-
-            was_divergent = len(variants(before[key])) > 1
-            is_divergent = len(variants(counts)) > 1
-            if was_divergent and not is_divergent:
-                resolved.append(key)
-            elif not was_divergent and is_divergent:
-                introduced.append(key)
-        return ConsistencyDelta(tuple(sorted(resolved)), tuple(sorted(introduced)))
+        for key in sorted(touched):
+            before = _divergent(buckets[key].get("t") or {})
+            after = _divergent(touched[key])
+            if before != after:
+                (resolved if before else introduced).append(key)
+        return ConsistencyDelta(tuple(resolved), tuple(introduced))

@@ -50,7 +50,7 @@ class LanguageProfile:
         「连续」允许中间只隔空白与常见标点 —— `Rearmament Program` 是两个词，
         `Panzer，还有` 里的 Panzer 是孤立一个。
         """
-        pattern = re.compile(self.residue_pattern)
+        pattern = _TOKEN_SCANNERS.get(self.residue_pattern) or re.compile(self.residue_pattern)
         runs: list[str] = []
         current: list[str] = []
         cursor = 0
@@ -111,6 +111,14 @@ BUILTIN_PROFILES: Dict[str, LanguageProfile] = {
     "th": LanguageProfile("th", token_pattern(r"[฀-๿]"), 1, "Thai"),
     "el": LanguageProfile("el", token_pattern(r"[Ͱ-Ͽἀ-῿]"), 1, "Greek"),
     "he": LanguageProfile("he", token_pattern(r"[֐-׿]"), 1, "Hebrew"),
+}
+
+# A built-in match always consumes its entire token. Restrict the search
+# to token starts to avoid rescanning each suffix of a long non-match.
+# Keep the public pattern strings and arbitrary custom regexes unchanged.
+_TOKEN_SCANNERS = {
+    p.residue_pattern: re.compile(f"(?<![^{_TARGET_SIDE}]){p.residue_pattern}")
+    for p in BUILTIN_PROFILES.values()
 }
 
 # 目标语言是中文时不做残留检查的语言（同文种，检测无意义）。

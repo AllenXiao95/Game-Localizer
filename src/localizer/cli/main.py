@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
 import typer
 
+from localizer.application._run_views import _bundle_paths, _issue_context, _run_counts
 from localizer.application.scan import ResourceScanner
 from localizer.application.local_build import BuildMode
 from localizer.application.project_runner import ProjectRunner
@@ -17,6 +19,7 @@ from localizer.adapters.storage.sqlite_tm import (
     SQLiteTranslationMemory,
     TMGuardError,
     TMEntry,
+    _retirement_candidates,
 )
 from localizer.migrations.legacy_tm import LegacyTMExporter, LegacyTMSynchronizer
 from localizer.migrations.tm_seed import (
@@ -48,6 +51,24 @@ from localizer.infrastructure.atomic_io import AtomicIO
 app = typer.Typer(no_args_is_help=True, help="Game localization framework")
 
 
+def _echo_json(value) -> None:
+    typer.echo(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _run_config(config: Path, variant: Optional[str], *run_ids: str, version=None):
+    try:
+        for run_id in run_ids:
+            validate_run_id(run_id)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    loaded = load_project_config(config)
+    try:
+        loaded = loaded.for_variant(variant)
+        return loaded.for_game_version(version) if version is not None else loaded
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
 @app.command("validate-config")
 def validate_config(config: Path = typer.Argument(..., exists=True, dir_okay=False)) -> None:
     try:
@@ -62,18 +83,14 @@ def scan(
     config: Path = typer.Argument(..., exists=True, dir_okay=False),
     variant: Optional[str] = typer.Option(None, "--variant"),
 ) -> None:
-    loaded = load_project_config(config)
-    try:
-        loaded = loaded.for_variant(variant)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    loaded = _run_config(config, variant)
     adapter = loaded.resources.adapters[0]
     result = ResourceScanner().scan(
         loaded.paths.source,
         includes=adapter.include,
         excludes=adapter.exclude,
     )
-    typer.echo(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    _echo_json(result.to_dict())
 
 
 @app.command("workspace-init")
@@ -94,40 +111,18 @@ def build_project(
         help="多目录项目选哪个资源变体（正式服/测试服等）；单目录项目留空",
     ),
 ) -> None:
-    try:
-        validate_run_id(run_id)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-    loaded = load_project_config(config)
-    try:
-        loaded = loaded.for_variant(variant)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    loaded = _run_config(config, variant, run_id)
     result = ProjectRunner(loaded).run(mode=mode, run_id=run_id)
-    typer.echo(
-        json.dumps(
-            {
-                "mode": result.build.mode.value,
-                "version": loaded.project.game_version,
-                "output": str(result.build.output_root),
-                "qa_report": str(result.build.qa_json),
-                "artifact": str(result.build.bundle.artifact)
-                if result.build.bundle
-                else None,
-                "manifest": str(result.build.bundle.manifest)
-                if result.build.bundle
-                else None,
-                "variant": loaded.active_variant or None,
-                "artifact": str(result.build.bundle.artifact) if result.build.bundle else None,
-                "units": result.extracted_units,
-                "tm_hits": result.tm_hits,
-                "machine_successes": result.machine_successes,
-                "failed_units": result.failed_units,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
+    build = result.build
+    _echo_json({
+        "mode": build.mode.value,
+        "version": loaded.project.game_version,
+        "output": str(build.output_root),
+        "qa_report": str(build.qa_json),
+        **_bundle_paths(build),
+        "variant": loaded.active_variant or None,
+        **_run_counts(result),
+    })
 
 
 @app.command("rebuild-from-run")
@@ -156,40 +151,42 @@ def rebuild_from_run(
     """
     from localizer.application.project_runner import IncompatibleParentRun
 
-    try:
-        validate_run_id(run_id)
-        validate_run_id(parent_run_id)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-    loaded = load_project_config(config)
-    try:
-        loaded = loaded.for_variant(variant)
-        if version is not None:
-            loaded = loaded.for_game_version(version)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    loaded = _run_config(config, variant, run_id, parent_run_id, version=version)
     try:
         result = ProjectRunner(loaded).rebuild_from_run(
             parent_run_id, mode=mode, run_id=run_id
         )
     except IncompatibleParentRun as exc:
         raise typer.BadParameter(str(exc)) from exc
-    typer.echo(
-        json.dumps(
-            {
-                "mode": result.build.mode.value,
-                "output": str(result.build.output_root),
-                "qa_report": str(result.build.qa_json),
-                "rebuild": result.rebuild.as_dict() if result.rebuild else None,
-                "units": result.extracted_units,
-                "tm_hits": result.tm_hits,
-                "machine_successes": result.machine_successes,
-                "failed_units": result.failed_units,
-            },
-            ensure_ascii=False,
-            indent=2,
+    _echo_json({
+        "mode": result.build.mode.value,
+        "output": str(result.build.output_root),
+        "qa_report": str(result.build.qa_json),
+        "rebuild": result.rebuild.as_dict() if result.rebuild else None,
+        **_run_counts(result),
+    })
+
+
+def _tm_validation(loaded) -> dict:
+    # 违反已定稿术语的历史译文不允许在构建时回填。
+    return {
+        "validation_rule": load_validation_rule(
+            loaded.rules.file, source_locale=loaded.languages.source
+        ),
+        "glossary_terms": GlossaryRepository(loaded.glossary.file).load(),
+    }
+
+
+def _import_units(loaded, units, sources, *, apply, accepted_by, backup, report):
+    importer = TMSeedImporter(loaded.tm.database, **_tm_validation(loaded))
+    if apply:
+        return importer.apply(
+            units, accepted_by=accepted_by, source_files=sources,
+            backup_path=backup, report_path=report,
         )
-    )
+    payload, _ = importer.analyze(units, source_files=sources)
+    write_seed_report(report, payload)
+    return payload
 
 
 @app.command("tm-sync-legacy")
@@ -206,19 +203,14 @@ def tm_sync_legacy(
             project_id=loaded.project.id,
             source_locale=loaded.languages.source,
             target_locale=loaded.languages.target,
-            validation_rule=load_validation_rule(
-                loaded.rules.file, source_locale=loaded.languages.source
-            ),
-            # 术语表参与入库分类：违反已定稿术语的历史译文判 quarantined，
-            # 不被坐标回填命中，从而交给模型重译，而不是等构建期整包阻断。
-            glossary_terms=GlossaryRepository(loaded.glossary.file).load(),
+            **_tm_validation(loaded),
         ).sync(
             legacy_tm,
             force=force,
             report_path=report_path,
             activate_write_guard=True,
         )
-    typer.echo(json.dumps(report.__dict__, ensure_ascii=False, indent=2))
+    _echo_json(report.__dict__)
 
 
 @app.command("tm-bootstrap-resources")
@@ -243,28 +235,14 @@ def tm_bootstrap_resources(
         report_path = report or (
             loaded.paths.workspace / "reports" / "tm-bootstrap-resources.json"
         )
-        importer = TMSeedImporter(
-            loaded.tm.database,
-            validation_rule=load_validation_rule(
-                loaded.rules.file, source_locale=loaded.languages.source
-            ),
-            glossary_terms=GlossaryRepository(loaded.glossary.file).load(),
+        payload = _import_units(
+            loaded, units, sources, apply=apply, accepted_by=accepted_by,
+            backup=backup, report=report_path,
         )
-        if apply:
-            payload = importer.apply(
-                units,
-                accepted_by=accepted_by,
-                source_files=sources,
-                backup_path=backup,
-                report_path=report_path,
-            )
-        else:
-            payload, _entries = importer.analyze(units, source_files=sources)
-            write_seed_report(report_path, payload)
     except (TMSeedImportRefused, TMGuardError, OSError, ValueError) as exc:
         typer.echo(f"refusing resource TM bootstrap: {exc}", err=True)
         raise typer.Exit(code=2)
-    typer.echo(json.dumps(payload.as_dict(), ensure_ascii=False, indent=2))
+    _echo_json(payload.as_dict())
 
 
 @app.command("tm-import-seed")
@@ -294,28 +272,14 @@ def tm_import_seed(
         report_path = report or (
             loaded.paths.workspace / "reports" / "tm-seed-import.json"
         )
-        importer = TMSeedImporter(
-            loaded.tm.database,
-            validation_rule=load_validation_rule(
-                loaded.rules.file, source_locale=loaded.languages.source
-            ),
-            glossary_terms=GlossaryRepository(loaded.glossary.file).load(),
+        payload = _import_units(
+            loaded, units, seeds, apply=apply, accepted_by=accepted_by,
+            backup=backup, report=report_path,
         )
-        if apply:
-            payload = importer.apply(
-                units,
-                accepted_by=accepted_by,
-                source_files=seeds,
-                backup_path=backup,
-                report_path=report_path,
-            )
-        else:
-            payload, _entries = importer.analyze(units, source_files=seeds)
-            write_seed_report(report_path, payload)
     except (TMSeedImportRefused, TMGuardError, OSError, ValueError) as exc:
         typer.echo(f"refusing TM Seed import: {exc}", err=True)
         raise typer.Exit(code=2)
-    typer.echo(json.dumps(payload.as_dict(), ensure_ascii=False, indent=2))
+    _echo_json(payload.as_dict())
 
 
 @app.command("tm-export-legacy")
@@ -351,7 +315,7 @@ def tm_export_legacy(
         except FileExistsError as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=2)
-    typer.echo(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    _echo_json(report.as_dict())
 
 
 @app.command("tm-switch-authority")
@@ -389,7 +353,7 @@ def tm_switch_authority(
         except AuthoritySwitchRefused as exc:
             typer.echo(f"拒绝切换 TM 权威源：{exc}", err=True)
             raise typer.Exit(code=2)
-    typer.echo(json.dumps(evidence, ensure_ascii=False, indent=2))
+    _echo_json(evidence)
 
 
 @app.command("tm-adopt-artifact")
@@ -441,7 +405,7 @@ def tm_adopt_artifact(
     except (ArtifactAdoptionRefused, TMGuardError, OSError, ValueError) as exc:
         typer.echo(f"refusing accepted-artifact adoption: {exc}", err=True)
         raise typer.Exit(code=2)
-    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    _echo_json(payload)
 
 
 @app.command("tm-verify-artifact")
@@ -467,7 +431,7 @@ def tm_verify_artifact(
     except (ArtifactAdoptionRefused, OSError, ValueError) as exc:
         typer.echo(f"accepted-artifact verification failed: {exc}", err=True)
         raise typer.Exit(code=2)
-    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    _echo_json(payload)
 
 
 @app.command("publish-local")
@@ -482,16 +446,10 @@ def publish_local(
         # isolated even when this convenience command bypasses project.yaml.
         versioned_prefix=bundle.public_metadata is not None,
     ).publish(bundle)
-    typer.echo(
-        json.dumps(
-            {
-                "target": receipt.target,
-                "objects": [item.__dict__ for item in receipt.objects],
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
+    _echo_json({
+        "target": receipt.target,
+        "objects": [item.__dict__ for item in receipt.objects],
+    })
 
 
 @app.command("publish")
@@ -513,9 +471,7 @@ def publish_all(
     results = PublishOrchestrator(security=loaded.security).publish(
         ReleaseBundle.load(manifest), loaded.publish
     )
-    typer.echo(
-        json.dumps([r.to_dict() for r in results], ensure_ascii=False, indent=2)
-    )
+    _echo_json([r.to_dict() for r in results])
     failed = [r for r in results if not r.succeeded]
     if failed:
         retryable = [r.target for r in failed if r.retryable]
@@ -570,10 +526,7 @@ def qa_accept_debt(
             code=item.get("code", ""),
             severity=item.get("severity", ""),
             message=item.get("message", ""),
-            stable_identity=item.get("stable_identity"),
-            relative_path=item.get("relative_path"),
-            details=item.get("details") or {},
-            provenance=item.get("provenance", "unknown"),
+            **_issue_context(item),
         )
         for item in payload.get("issues", [])
     ]
@@ -614,18 +567,12 @@ def qa_accept_debt(
 
     written = LegacyDebtBaseline().write(baseline_path, records, note=note)
     accepted = json.loads(written.read_text(encoding="utf-8"))
-    typer.echo(
-        json.dumps(
-            {
-                "baseline": str(written),
-                "accepted_total": accepted["accepted_total"],
-                "by_code": accepted["by_code"],
-                "refused_this_run_errors": len(skipped),
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
+    _echo_json({
+        "baseline": str(written),
+        "accepted_total": accepted["accepted_total"],
+        "by_code": accepted["by_code"],
+        "refused_this_run_errors": len(skipped),
+    })
     if skipped:
         typer.echo(
             f"注意：{len(skipped)} 条 error 出在本次运行自己产出的译文上，"
@@ -666,23 +613,7 @@ def review_retire(
         loaded = loaded.for_variant(variant)
 
     plan = ProjectRunner(loaded).plan()
-    candidates = [
-        TMEntry(
-            stable_identity=unit.stable_identity,
-            project_id=unit.project_id,
-            adapter_id=unit.adapter_id,
-            relative_path=unit.relative_path,
-            logical_key=unit.logical_key,
-            source_text=unit.source_text,
-            source_fingerprint=unit.source_fingerprint,
-            translation=unit.translation or "",
-            origin="machine",
-            review_state="unreviewed",
-            match_scope="coordinate",
-        )
-        for resource in plan.resources
-        for unit in resource.units
-    ]
+    candidates = _retirement_candidates(plan.resources)
     with SQLiteTranslationMemory(loaded.tm.database) as tm:
         identities = tm.stale_formal_identities(candidates)
         rows = tm.rows_for(identities)
@@ -706,26 +637,19 @@ def review_retire(
         }
         if apply and identities:
             backup_path = backup or (
-                loaded.tm.database.parent
-                / "backups"
-                / (
-                    "tm-before-review-retire-"
-                    + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-                    + ".sqlite3"
-                )
+                loaded.tm.database.parent / "backups"
+                / f"tm-before-review-retire-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.sqlite3"
             )
             backup_path = Path(backup_path).expanduser().resolve()
             if backup_path.exists():
                 raise typer.BadParameter(f"backup already exists: {backup_path}")
             backup_path.parent.mkdir(parents=True, exist_ok=True)
-            destination = sqlite3.connect(str(backup_path))
-            try:
+            with closing(sqlite3.connect(str(backup_path))) as destination:
                 tm.connection.backup(destination)
-            finally:
-                destination.close()
             result["backup"] = str(backup_path)
+            approved = set(identities)
             result["removed"] = tm.retire_stale_formal_entries(
-                [entry for entry in candidates if entry.stable_identity in identities],
+                [entry for entry in candidates if entry.stable_identity in approved],
                 expected_identities=identities,
                 expected_rows={
                     identity: tm.row_revision_token(rows[identity])
@@ -733,7 +657,7 @@ def review_retire(
                 },
             )
             result["applied"] = True
-    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+    _echo_json(result)
 
 
 @app.command("dashboard")

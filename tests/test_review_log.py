@@ -86,6 +86,19 @@ class AppendOnlyTests(_LogCase):
         self.assertEqual(160, len(events))
         self.assertEqual(160, len({event.decision_id for event in events}))
 
+    def test_valid_json_tail_and_unicode_line_breaks_survive_the_next_append(self):
+        expected = []
+        for separator in ("", "\x85", "\u2028", "\u2029", "\r\n"):
+            with self.subTest(separator=ascii(separator)):
+                event = _event("draft", "key", translation="A" + separator + "B")
+                self.log.append([event])
+                expected.append(event)
+                self.assertEqual(expected, self.log.read_all())
+                shard, = self.log.shards()
+                shard.write_bytes(shard.read_bytes().rstrip(b"\n"))
+                self.assertEqual({event.decision_id}, self.log._visible_ids([event]))
+        self.assertEqual(expected, self.log.read_all())
+
     def test_append_does_not_rewrite_existing_lines(self) -> None:
         # 真正的追加：已有内容的字节偏移不变。
         self.log.append([_event("commit", "sid-1")])

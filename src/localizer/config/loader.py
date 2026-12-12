@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Mapping
 
 import yaml
 from pydantic import ValidationError
 
 from localizer.infrastructure.dotenv import load_dotenv_files
 
-from .models import ProjectConfig
+from .models import ProjectConfig, _model_data, _validate_project_config
 
 
 class ConfigLoadError(RuntimeError):
@@ -43,43 +43,36 @@ def load_project_config(path: Path) -> ProjectConfig:
 
 
 def _resolve_paths(config: ProjectConfig, base: Path) -> ProjectConfig:
-    data: dict[str, Any] = (
-        config.model_dump() if hasattr(config, "model_dump") else config.dict()
-    )
-    for key in ("workspace", "output"):
-        data["paths"][key] = _resolve(base, Path(data["paths"][key]))
-    if data["paths"].get("source") is not None:
-        data["paths"]["source"] = _resolve(base, Path(data["paths"]["source"]))
+    data = _model_data(config)
+
+    def resolve_fields(section: dict, *keys: str) -> None:
+        for key in keys:
+            if section.get(key) is not None:
+                section[key] = _resolve(base, Path(section[key]))
+
+    resolve_fields(data["paths"], "workspace", "output", "source")
     # 多目录项目（正式服/测试服等）的每个变体路径同样按配置文件位置解析。
     data["paths"]["sources"] = {
         name: _resolve(base, Path(value))
         for name, value in (data["paths"].get("sources") or {}).items()
     }
-    data["cache"]["root"] = _resolve(base, Path(data["cache"]["root"]))
+    resolve_fields(data["cache"], "root")
     data["environment"]["dotenv_files"] = [
         _resolve(base, Path(value))
         for value in data["environment"].get("dotenv_files", [])
     ]
-    data["prompt"]["template"] = _resolve(base, Path(data["prompt"]["template"]))
-    if data["prompt"].get("background") is not None:
-        data["prompt"]["background"] = _resolve(base, Path(data["prompt"]["background"]))
-    data["glossary"]["file"] = _resolve(base, Path(data["glossary"]["file"]))
-    data["rules"]["file"] = _resolve(base, Path(data["rules"]["file"]))
-    data["tm"]["database"] = _resolve(base, Path(data["tm"]["database"]))
-    if data.get("quality_gate", {}).get("legacy_debt_baseline") is not None:
-        data["quality_gate"]["legacy_debt_baseline"] = _resolve(
-            base, Path(data["quality_gate"]["legacy_debt_baseline"])
-        )
+    resolve_fields(data["prompt"], "template", "background")
+    resolve_fields(data["glossary"], "file")
+    resolve_fields(data["rules"], "file")
+    resolve_fields(data["tm"], "database")
+    resolve_fields(data["quality_gate"], "legacy_debt_baseline")
     for target in data["publish"]["targets"]:
-        if target.get("destination") is not None:
-            target["destination"] = _resolve(base, Path(target["destination"]))
+        resolve_fields(target, "destination")
     return _validate_project_config(data)
 
 
 def _resolve_environment(config: ProjectConfig, config_path: Path) -> ProjectConfig:
-    data: dict[str, Any] = (
-        config.model_dump() if hasattr(config, "model_dump") else config.dict()
-    )
+    data = _model_data(config)
     explicit = [Path(value).resolve() for value in data["environment"]["dotenv_files"]]
     discovered = []
     if config.environment.auto_discover:
@@ -101,12 +94,6 @@ def _resolve_environment(config: ProjectConfig, config_path: Path) -> ProjectCon
             ordered.append(path)
     data["environment"]["dotenv_files"] = ordered
     return _validate_project_config(data)
-
-
-def _validate_project_config(data: Mapping[str, Any]) -> ProjectConfig:
-    if hasattr(ProjectConfig, "model_validate"):
-        return ProjectConfig.model_validate(data)
-    return ProjectConfig.parse_obj(data)
 
 
 def _resolve(base: Path, value: Path) -> Path:

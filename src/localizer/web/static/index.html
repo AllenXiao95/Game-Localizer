@@ -7,225 +7,287 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f6f7f9; --panel: #ffffff; --border: #e3e6ea; --fg: #1b1f24;
-    --muted: #656d76; --accent: #2f6feb; --ok: #1a7f37; --warn: #9a6700;
-    --err: #cf222e; --chip: #eef1f4; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --bg:#f7f6f2; --panel:#fffefa; --border:#e4e2db; --fg:#272723; --muted:#6d6b63; --chip:#eeede7;
+    --accent:#bc532f; --ok:#217451; --warn:#95610e; --err:#b0352c;
+    --mist:#f2e7d9; --hill:#d8b694; --ridge:#916449;
+    --mono:ui-monospace, SFMono-Regular, Consolas, monospace;
+    --serif:Georgia, "Noto Serif CJK SC", "Songti SC", SimSun, serif;
   }
-  @media (prefers-color-scheme: dark) {
+  @media (prefers-color-scheme:dark) {
     :root {
-      --bg: #0d1117; --panel: #161b22; --border: #2a313a; --fg: #e6edf3;
-      --muted: #8b949e; --accent: #4c8dff; --ok: #3fb950; --warn: #d29922;
-      --err: #f85149; --chip: #21262d;
+      --bg:#1e1e1c; --panel:#252523; --border:#41413e; --fg:#f2f0ea; --muted:#b3b1a9; --chip:#33332f;
+      --accent:#ed9675; --ok:#72cfac; --warn:#efbb61; --err:#fc978e;
+      --mist:#564637; --hill:#966749; --ridge:#d29c74;
     }
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg);
-         font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
-  a { color: var(--accent); }
-  header { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
-           display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-  header h1 { margin: 0; font-size: 16px; font-weight: 650; }
-  .grow { flex: 1; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px;
-          background: var(--chip); font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.err { color: var(--err); }
-  .chip b { color: var(--fg); font-weight: 600; }
-  main { padding: 18px 20px 48px; max-width: 1400px; margin: 0 auto; }
-  section { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-            padding: 16px; margin-bottom: 16px; }
-  section > h2 { margin: 0 0 12px; font-size: 13px; letter-spacing: .04em; text-transform: uppercase;
-                 color: var(--muted); font-weight: 650; }
-  .rowflex { display: flex; flex-wrap: wrap; gap: 10px; }
-  .pipeline { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
-  .stage { flex: 1 0 130px; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
-           background: var(--bg); position: relative; }
-  .stage .k { font-size: 12px; color: var(--muted); }
-  .stage .n { font-weight: 620; margin: 2px 0 3px; }
-  .stage .d { font-size: 12px; color: var(--muted); line-height: 1.45; }
-  .stage[data-state="done"] { border-color: var(--ok); }
-  .stage[data-state="running"] { border-color: var(--accent); }
-  .stage[data-state="blocked"] { border-color: var(--err); }
-  .stage .badge { position: absolute; top: 8px; right: 9px; font-size: 11px; }
-  .layout { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 16px; align-items: start; }
-  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
-  .runlist { max-height: 70vh; overflow: auto; }
-  .run { padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 7px;
-         cursor: pointer; background: var(--bg); }
-  .run:hover { border-color: var(--accent); }
-  .run[aria-selected="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
-  .run .id { font-family: var(--mono); font-size: 13px; font-weight: 600; word-break: break-all; }
-  .run .meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
-  .bar { height: 6px; border-radius: 999px; background: var(--chip); overflow: hidden; margin-top: 6px; }
-  .bar > i { display: block; height: 100%; background: var(--ok); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
-  td.mono, .mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
-  /* 长列表一律固定高度滚动。真实数据量级：2936 条 QA、198 个文件、3660 个批次事件 ——
-     不封顶的话页面会长到几万像素，滚动条完全失去参照，而且表头一滚就没了，
-     底下几百行不知道哪列是哪列。`.scroll` 此前只做横向，纵向是敞开的。 */
-  .scroll { overflow: auto; max-height: 420px; overscroll-behavior: contain; }
-  .scroll.tall { max-height: min(62vh, 680px); }
-  .scroll.short { max-height: 230px; }
-  /* 少数天然只有几行的表（制品元数据之类），封顶反而多一条没用的滚动边界 */
-  .scroll.free { max-height: none; }
-  /* 固定高度下表头必须钉住 */
-  .scroll table { border-collapse: separate; border-spacing: 0; }
-  .scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--panel);
-                     box-shadow: inset 0 -1px 0 var(--border); }
-  .scroll td { border-bottom: 1px solid var(--border); }
-  .scroll th { border-bottom: none; }
-  .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
-  .tabs button { border: 1px solid var(--border); background: var(--bg); color: var(--fg);
-                 padding: 5px 12px; border-radius: 7px; cursor: pointer; font-size: 13px; }
-  .tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  input, select, textarea { background: var(--bg); color: var(--fg); border: 1px solid var(--border);
-                  border-radius: 7px; padding: 5px 9px; font: inherit; }
-  textarea { width: 100%; min-height: 76px; resize: vertical; line-height: 1.6; }
-  button[disabled] { opacity: .55; cursor: not-allowed; }
-  /* 审查视图：diff 与高亮。深浅两套都靠 color-mix 从既有变量派生，不新增色值。 */
-  ins { background: color-mix(in srgb, var(--ok) 20%, transparent); text-decoration: none; }
-  del { background: color-mix(in srgb, var(--err) 20%, transparent); }
-  mark.hl-term { background: color-mix(in srgb, var(--warn) 32%, transparent); color: inherit; }
-  mark.hl-ph { background: color-mix(in srgb, var(--accent) 26%, transparent); color: inherit;
-               font-family: var(--mono); }
-  .visible-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
-  .newline-marker { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
-                    border-radius: 4px; padding: 0 3px; font-size: 11px; user-select: none; }
-  .reviewgrid { display: grid; grid-template-columns: minmax(260px, 420px) 1fr; gap: 16px;
-                align-items: start; }
-  @media (max-width: 1000px) { .reviewgrid { grid-template-columns: 1fr; } }
-  .queue { max-height: min(62vh, 680px); overflow: auto; overscroll-behavior: contain; }
-  .qitem { padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
-           margin-bottom: 7px; cursor: pointer; background: var(--bg); }
-  .qitem:hover { border-color: var(--accent); }
-  .qitem[aria-selected="true"] { border-color: var(--accent);
-           background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
-  /* 已修复：整条淡绿 + 左侧色条。它们被排到列表底部，颜色是为了在滚到底时
-     一眼分清「做完的」与「还没碰的」，而不是让人再读一遍状态文字。 */
-  .qitem.done { border-left: 3px solid var(--ok);
-                background: color-mix(in srgb, var(--ok) 8%, var(--bg)); }
-  .qitem.done .src { color: color-mix(in srgb, var(--ok) 55%, var(--muted)); }
-  .qitem.done[aria-selected="true"] {
-           background: color-mix(in srgb, var(--ok) 16%, var(--panel)); }
-  .difftext { padding: 8px; border: 1px solid var(--border); border-radius: 8px;
-              line-height: 1.7; word-break: break-word; }
-  .qitem .src { font-size: 12px; color: var(--muted); word-break: break-word; }
-  .qitem .var { margin-top: 4px; font-size: 13px; word-break: break-word; }
-  .keys { font-size: 12px; color: var(--muted); border-top: 1px solid var(--border);
-          padding-top: 8px; margin-top: 10px; }
-  .keys kbd { background: var(--chip); border-radius: 4px; padding: 1px 5px;
-              font-family: var(--mono); font-size: 11px; }
-  button.action { border: 1px solid var(--accent); background: var(--accent); color: #fff;
-                  border-radius: 7px; padding: 6px 12px; cursor: pointer; font: inherit; }
-  button.secondary { background: var(--bg); color: var(--fg); border-color: var(--border); }
-  .taskgrid { display: grid; grid-template-columns: minmax(160px, .8fr) minmax(160px, .7fr)
-              minmax(280px, 2fr) minmax(110px, .5fr); gap: 10px; align-items: end; }
-  .taskgrid label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
-  .taskgrid input, .taskgrid select { width: 100%; box-sizing: border-box; }
-  @media (max-width: 900px) { .taskgrid { grid-template-columns: 1fr; } }
-  pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 11px;
-        overflow: auto; max-height: 460px; font-family: var(--mono); font-size: 12px; margin: 0; }
-  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
-  .kv dt { color: var(--muted); } .kv dd { margin: 0; word-break: break-all; }
-  .muted { color: var(--muted); }
-  .sev-error { color: var(--err); font-weight: 600; }
-  .sev-warning { color: var(--warn); font-weight: 600; }
-  .empty { color: var(--muted); padding: 14px; text-align: center; }
-  .note { font-size: 12px; color: var(--muted); border-left: 3px solid var(--border);
-          padding: 6px 0 6px 10px; margin-top: 10px; }
-  .workergrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-                gap: 10px; margin: 12px 0 16px; }
-  .worker-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
-                 background: var(--bg); min-width: 0; }
-  .worker-card .title { display: flex; align-items: center; justify-content: space-between;
-                        gap: 8px; margin-bottom: 5px; }
-  .worker-card .resource { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .file-progress { min-width: 150px; }
-  .file-progress .bar { margin-top: 3px; }
+  * { box-sizing:border-box; min-width:0; }
+  body { margin:0; color:var(--fg); background:var(--panel); display:grid; grid-template-columns:252px 1fr;
+         font:14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif; }
+  a { color:var(--accent); }
+  button, input, select, textarea { color:inherit; font:inherit; }
+  button, summary, select, input[type=checkbox] { cursor:pointer; }
+  button { border:1px solid transparent; background:none; padding:7px 12px; border-radius:9px; }
+  button:hover:not(:disabled), .run:hover, .qitem:hover { background:var(--chip); }
+  button:disabled, select:disabled { opacity:.55; cursor:not-allowed; }
+  :focus-visible, .menu:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+  svg:not(.brand svg,.landscape) { width:18px; height:18px; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.7; flex:none; }
+  aside { display:flex; flex-direction:column; position:sticky; top:0; height:100dvh; background:var(--bg); border-right:1px solid var(--border); padding:0 14px; }
+  .brand, header, nav button, .refresh, .rail-footer, .actions, .intro, .rowflex, .title, .stage-line { display:flex; align-items:center; gap:10px; }
+  .brand { padding:0 10px; font:600 20px var(--serif); letter-spacing:-.5px; height:76px; flex:none; }
+  .brand svg { width:29px; color:var(--accent); }
+  nav button { width:100%; padding:10px 13px; gap:13px; margin:2px 0; }
+  nav button[aria-current] { background:var(--chip); font-weight:600; }
+  nav button[aria-current] svg, .warn { color:var(--accent); }
+  aside h2 { margin:28px 10px 8px; font-size:12px; font-weight:500; color:var(--muted); }
+  #runCount { float:right; }
+  .runlist { max-height:70vh; overflow:auto; }
+  .runlist .empty { padding:8px 10px; text-align:left; font-size:13px; }
+  .run, .qitem { padding:10px 12px; border-radius:10px; cursor:pointer; overflow-wrap:anywhere; }
+  [data-view=run] .run[aria-selected=true], .qitem[aria-selected=true] { background:color-mix(in srgb,var(--accent) 10%,transparent); }
+  .run .id { font-weight:550; }
+  .meta { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+  .meta, .stage-line { font-size:12px; color:var(--muted); margin-top:4px; }
+  .bar { height:4px; border-radius:4px; background:var(--chip); overflow:hidden; margin-top:6px; }
+  .bar i { display:block; height:100%; background:var(--ok); }
+  .rail-footer { margin-top:auto; padding:16px 9px; align-items:start; flex-direction:column; border-top:1px solid var(--border); gap:5px; }
+  #clock, .refresh, #localeToggle { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+  header { min-height:66px; padding:12px 32px; border-bottom:1px solid var(--border); gap:16px; }
+  #projectChip { overflow-wrap:anywhere; color:var(--muted); font-size:13px; }
+  #projectChip b { font-weight:600; color:var(--fg); }
+  #projectChip b::after { content:"/"; color:var(--muted); opacity:.55; margin:0 10px; }
+  .grow { flex:1; }
+  .run .stage-line { display:block; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+  .refresh, #localeToggle { flex:none; gap:8px; }
+  #localeToggle { border-color:var(--border); }
+  #autoRefresh { margin:0; width:28px; height:16px; appearance:none; background:var(--muted); border-radius:10px; padding:3px; }
+  #autoRefresh::before { content:""; display:block; background:var(--panel); width:10px; height:10px; border-radius:50%; }
+  #autoRefresh:checked { background:var(--ok); }
+  #autoRefresh:checked::before { transform:translateX(12px); }
+  .menu, .chip:empty, #taskStatus:empty { display:none; }
+  main { max-width:1180px; padding:42px clamp(24px,5vw,76px) 64px; margin:auto; overflow-wrap:anywhere; }
+  [data-view=prepare] main { max-width:956px; padding-top:clamp(38px,7vh,92px); }
+  h1 { font:600 34px/1.35 var(--serif); letter-spacing:-.03em; margin:0 0 22px; }
+  .intro { justify-content:space-between; margin-bottom:26px; }
+  .intro h1 { margin-bottom:9px; }
+  .intro p { margin:0; color:var(--muted); font-size:15px; }
+  .landscape { width:30%; max-width:230px; flex:none; align-self:end; }
+  .sheet { background:var(--panel); border:1px solid var(--border); border-radius:18px; box-shadow:0 3px 12px #261c0a06; padding:26px 30px; }
+  .taskgrid { display:grid; grid-template-columns:1fr 1fr; gap:20px 22px; align-items:end; }
+  .taskgrid label { display:grid; gap:8px; font-weight:550; font-size:13px; }
+  .wide { grid-column:1 / -1; }
+  .source { position:relative; color:var(--muted); }
+  .source svg { position:absolute; top:13px; left:14px; }
+  #taskSource { padding-left:43px; color:var(--fg); }
+  input, select, textarea { background:var(--panel); color:var(--fg); border:1px solid var(--border); border-radius:9px; padding:7px 10px; max-width:100%; }
+  .taskgrid :is(input,select) { font-size:14px; font-weight:400; height:44px; width:100%; padding-inline:12px; }
+  textarea { width:100%; min-height:90px; resize:vertical; }
+  summary { color:var(--muted); font-size:13px; width:fit-content; }
+  summary:hover { color:var(--fg); }
+  #advanced { margin-block:22px; }
+  #advanced .taskgrid { margin-top:16px; }
+  .actions { border-top:1px solid var(--border); padding-top:22px; justify-content:flex-end; flex-wrap:wrap; }
+  #launchHint { order:-1; margin-right:auto; }
+  button.action { background:var(--fg); color:var(--panel); font-weight:550; padding:9px 17px; }
+  button.action:hover:not(:disabled) { background:color-mix(in srgb,var(--fg) 84%,var(--panel)); }
+  button.secondary, #launchTask:disabled, .actions:has(#launchTask:disabled) #preflightTask:disabled { background:var(--panel); color:var(--fg); border-color:var(--border); }
+  button.secondary:hover:not(:disabled) { background:var(--chip); }
+  .actions:has(#launchTask:disabled) #preflightTask:not(:disabled) { background:var(--fg); color:var(--panel); border-color:var(--fg); }
+  #taskMessage:not(:empty), #preflightPanel { margin-top:16px; }
+  #taskStatus, #about { margin-top:22px; color:var(--muted); font-size:13px; }
+  #taskStatus { padding:14px 0 0; border:0; border-top:1px solid var(--border); }
+  .rowflex, .title, .stage-line { flex-wrap:wrap; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:var(--chip); color:var(--muted); font-size:12px; max-width:100%; }
+  .chip.ok { color:var(--ok); } .chip.warn { color:var(--warn); } .chip.err { color:var(--err); }
+  .chip:is(.ok,.warn,.err) { background:color-mix(in srgb,currentColor 9%,transparent); }
+  .chip b { color:var(--fg); font-weight:600; }
+  .tabs { display:flex; gap:4px; flex-wrap:wrap; border-bottom:1px solid var(--border); margin-bottom:22px; }
+  .tabs button { border-radius:6px 6px 0 0; border-bottom:2px solid transparent; color:var(--muted); padding:9px 12px; }
+  .tabs button[aria-selected=true] { border-bottom-color:var(--accent); color:var(--fg); font-weight:600; }
+  .summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,246px),1fr)); gap:12px; }
+  .summary-grid > div,.worker-card { border:1px solid var(--border); border-radius:13px; padding:16px; }
+  .summary-grid h3 { margin:0; font-size:15px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:10px; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { color:var(--muted); font-weight:550; font-size:12px; white-space:nowrap; }
+  .mono { font-family:var(--mono); font-size:12px; word-break:break-all; }
+  .scroll { overflow:auto; max-height:420px; overscroll-behavior:contain; }
+  .scroll.tall { max-height:min(62vh,680px); }
+  .scroll.short { max-height:230px; }
+  .scroll.free { max-height:none; }
+  .scroll table { border-collapse:separate; border-spacing:0; }
+  .scroll thead th { position:sticky; top:0; z-index:1; background:var(--bg); }
+  pre { background:var(--bg); border-radius:9px; padding:12px; overflow:auto; max-height:460px; font:12px/1.6 var(--mono); }
+  .kv { display:grid; grid-template-columns:minmax(0,max-content) 1fr; gap:7px 16px; font-size:13px; }
+  .kv dd { margin:0; overflow-wrap:anywhere; }
+  .kv dt,.muted,.empty,.note,.keys,.qitem .src { color:var(--muted); }
+  .sev-error { color:var(--err); font-weight:600; }
+  .sev-warning { color:var(--warn); font-weight:600; }
+  .empty { padding:12px; text-align:center; font-size:13px; }
+  .note, .keys { font-size:12px; border-left:3px solid var(--border); padding:6px 0 6px 10px; margin-top:12px; }
+  .workergrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:10px; margin:12px 0 16px; }
+  .worker-card .title { justify-content:space-between; margin-bottom:5px; }
+  .worker-card .resource { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .file-progress { min-width:150px; }
+  ins { background:color-mix(in srgb,var(--ok) 20%,transparent); text-decoration:none; }
+  del { background:color-mix(in srgb,var(--err) 20%,transparent); }
+  mark.hl-term { background:color-mix(in srgb,var(--warn) 32%,transparent); color:inherit; }
+  mark.hl-ph { background:color-mix(in srgb,var(--accent) 26%,transparent); color:inherit; font-family:var(--mono); }
+  .visible-text { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+  .newline-marker, kbd { color:var(--accent); background:var(--chip); border-radius:4px; padding:1px 4px; font-size:11px; user-select:none; }
+  .reviewgrid { display:grid; grid-template-columns:minmax(240px,36%) 1fr; gap:16px; align-items:start; }
+  .queue { max-height:min(62vh,680px); overflow:auto; overscroll-behavior:contain; }
+  .qitem, .difftext { padding:10px; border:1px solid var(--border); border-radius:8px; margin-bottom:7px; }
+  .qitem.done { border-left:3px solid var(--ok); background:color-mix(in srgb,var(--ok) 9%,var(--bg)); }
+  .qitem.done[aria-selected=true] { background:color-mix(in srgb,var(--ok) 18%,var(--panel)); }
+  .qitem .src { font-size:12px; }
+  .qitem .var { margin-top:4px; font-size:13px; }
+  @media(max-width:980px) {
+    body { display:block; }
+    .menu { display:flex; position:relative; padding:5px; }
+    #menuToggle { position:absolute; inset:0; width:100%; height:100%; opacity:0; margin:0; }
+    aside { display:none; position:absolute; top:66px; z-index:5; width:min(330px,100%); height:auto;
+            box-shadow:0 12px 28px #16140e20; border-radius:0 0 14px 0; }
+    body:has(#menuToggle:checked) aside { display:flex; }
+    .runlist { max-height:28vh; }
+    .pipeline { scroll-snap-type:x proximity; }
+    .stage { scroll-snap-align:start; }
+    .reviewgrid { grid-template-columns:1fr; }
+  }
+  @media(max-width:620px) {
+    header { gap:8px; padding:10px; flex-wrap:wrap; }
+    #projectChip { order:1; flex-basis:100%; padding:3px 8px; }
+    main, [data-view=prepare] main { padding:30px 16px; }
+    h1 { font-size:26px; }
+    .intro p { font-size:13px; }
+    .sheet { padding:18px; }
+    .taskgrid { grid-template-columns:1fr; gap:14px; }
+    #launchHint { flex-basis:100%; }
+    .actions button { flex:1; padding-inline:8px; font-size:13px; }
+    .rowflex > *, .reviewgrid > * { max-width:100%; }
+  }
 </style>
 </head>
-<body>
+<body data-view="prepare">
+<aside id="sidebar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
+      <path d="M16 1 30 8v5l-14 7-5-2.5 14-7L16 6 7 10.5v10L16 25l9-4.5V18l5-2.5v8L16 31 2 24V8z"/>
+    </svg>
+    Game Localizer
+  </div>
+  <nav>
+    <button type="button" data-open="prepare" id="newTask" aria-current="page">
+      <svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>新建翻译任务
+    </button>
+    <button type="button" data-open="run">
+      <svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>运行详情
+    </button>
+    <button type="button" data-open="tm">
+      <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>翻译记忆库
+    </button>
+    <button type="button" data-open="history" id="historyLink">
+      <svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>变更历史
+    </button>
+  </nav>
+  <h2>最近运行<span id="runCount"></span></h2>
+  <div class="runlist" id="runlist"><div class="empty">载入中…</div></div>
+  <div class="rail-footer">
+    <span id="tmChip"></span>
+    <span id="clock"></span>
+  </div>
+</aside>
+<div id="workspace">
 <header>
-  <h1>Localizer 观测面板</h1>
-  <span class="chip" id="projectChip">载入中…</span>
-  <span class="chip" id="tmChip"></span>
+  <label class="menu" for="menuToggle">
+    <input id="menuToggle" type="checkbox" aria-label="切换导航" aria-controls="sidebar">
+    <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+  </label>
+  <span id="projectChip">载入中…</span>
   <span class="grow"></span>
-  <span class="chip" id="clock"></span>
-  <label class="chip"><input type="checkbox" id="autoRefresh" checked> 自动刷新 5s</label>
+  <label class="refresh"><input type="checkbox" id="autoRefresh" checked> 自动刷新 5s</label>
 </header>
-
 <main>
-  <section>
-    <h2>启动本地任务</h2>
-    <div class="taskgrid">
-      <label>任务预设
-        <select id="taskProfile"><option value="">临时配置（不套用预设）</option></select>
-      </label>
-      <label>资源环境
-        <select id="taskVariant"><option value="">单一资源目录</option></select>
-      </label>
-      <label>游戏版本
-        <input id="taskVersion" autocomplete="off" placeholder="例如 1.44.0.0">
-      </label>
-      <label>源文件或源目录（运行机器上的绝对/相对路径）
-        <input id="taskSource" autocomplete="off" placeholder="D:\\Games\\...\\lc_messages 或单个 .mo">
-      </label>
-      <label>构建模式
-        <select id="taskMode"><option value="preview">preview</option><option value="release">release</option></select>
-      </label>
-      <label>预设名称（保存时使用）
-        <input id="profileName" autocomplete="off" placeholder="例如 WOT RU 正式包">
-      </label>
-      <label>run_id（留空自动生成）
-        <input id="taskRunId" autocomplete="off" placeholder="自动生成">
-      </label>
-      <label>.env 文件（可选，留空使用项目自动发现）
-        <input id="taskDotenv" autocomplete="off" placeholder="D:\\workspace\\project\\.env">
-      </label>
-      <div class="rowflex" style="grid-column:span 2">
-        <button class="action secondary" id="saveProfile" type="button">保存 / 更新预设</button>
-        <button class="action secondary" id="preflightTask" type="button">分析待翻译内容</button>
+  <section id="preparePanel">
+    <div class="intro">
+      <div>
+        <h1>新建翻译任务</h1>
+        <p>选择游戏资源，预检后即可开始翻译。</p>
+      </div>
+      <svg class="landscape" viewBox="0 0 222 82" shape-rendering="crispEdges" aria-hidden="true">
+        <circle fill="var(--accent)" cx="144" cy="40" r="25"/>
+        <path fill="var(--mist)" d="M4 74h15v-4h9v-5h8v-6h9v-5h9v-6h7v-5h8v6h8v5h6v6h11v-7h6v-6h6v-7h6v-6h7v-8h9v9h5v6h5v6h7v7h10v7h17v9h19v6H4z"/>
+        <path fill="var(--hill)" d="M18 77v-4h22v-5h11v-4h9v-6h12v-5h9v-6h8v-6h9v7h6v6h7v7h9v6h14v-5h10v-5h7v-5h6v-4h12v6h12v7h8v6h9v5h10v5z"/>
+        <path fill="var(--ridge)" d="M40 78v-4h27v-3h14v-4h13v-4h18v5h8v4h12v-4h10v-5h9v-4h9V43h-2v-8h4v4h4V25h-2v-6h3v3h4v-3h3v3h4v-3h3v6h-2v14h4v-4h4v8h-2v18h8v6h6v5h10v4h11v2z"/>
+        <path fill="var(--ridge)" d="M172 19V3h2v16zM69 75V64h-5v-4h3v-5h2v-4h2v4h2v5h3v4h-5v11zM198 74V60h-6v-4h3v-5h2v-5h3v5h2v5h3v4h-5v14z"/>
+        <path fill="var(--accent)" d="M174 3h15v3h-4v2h4v3h-15zM35 29h6v3h3v-3h5v2h-4v3h-5v-3h-5zM52 20h5v2h2v-2h5v2h-4v2h-4v-2h-4z"/>
+        <path fill="var(--panel)" d="M170 62V51h2v-2h4v2h2v11zM171 34v-5h3v5z"/>
+      </svg>
+    </div>
+    <div class="sheet">
+      <div class="taskgrid">
+        <label class="wide">源文件或源目录
+          <span class="source">
+            <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11H3zm0-8h18"/></svg>
+            <input id="taskSource" autocomplete="off" placeholder="运行机器上的绝对或相对路径">
+          </span>
+        </label>
+        <label>任务预设
+          <select id="taskProfile"><option value="">临时配置（不套用预设）</option></select>
+        </label>
+        <label>资源环境
+          <select id="taskVariant"><option value="">单一资源目录</option></select>
+        </label>
+        <label>游戏版本
+          <input id="taskVersion" autocomplete="off" placeholder="例如 1.44.0.0">
+        </label>
+        <label>构建模式
+          <select id="taskMode"><option value="preview">preview</option><option value="release">release</option></select>
+        </label>
+      </div>
+      <details id="advanced">
+        <summary>高级选项与预设</summary>
+        <div class="taskgrid">
+          <label>run_id（留空自动生成）
+            <input id="taskRunId" autocomplete="off" placeholder="自动生成">
+          </label>
+          <label>.env 文件（可选，留空使用项目自动发现）
+            <input id="taskDotenv" autocomplete="off" placeholder="D:\workspace\project\.env">
+          </label>
+          <label>预设名称（保存时使用）
+            <input id="profileName" autocomplete="off" placeholder="例如 WOT RU 正式包">
+          </label>
+          <button class="action secondary" id="saveProfile" type="button">保存 / 更新预设</button>
+        </div>
+      </details>
+      <div class="actions">
+        <button class="action" id="preflightTask" type="button">分析待翻译内容</button>
         <button class="action" id="launchTask" type="button" disabled>确认并启动</button>
-        <span class="chip" id="taskMessage"></span>
       </div>
     </div>
-    <div id="taskStatus" class="note">任务之间串行执行；单个任务会按 provider.concurrency 并行翻译不同资源文件，正式 TM 仍由主线程统一提交。预设不保存 API Token 或压缩密码；release 的 AES 密码从 project.yaml 指定的环境变量读取。release 构建通过后，可在“制品”页显式发布到全部已配置 target。</div>
-    <div id="preflightPanel" style="margin-top:12px"><div class="empty">启动前请先分析待翻译内容；预检不会调用模型或写入 TM。</div></div>
+    <div id="taskMessage" role="status"></div>
+    <div id="preflightPanel"><div class="empty">预检只读取资源和翻译记忆库，不调用模型。</div></div>
   </section>
-
-  <section>
-    <h2>流水线</h2>
+  <section id="runPanel" hidden>
+    <h1>运行详情</h1>
     <div class="pipeline" id="pipeline"></div>
-    <div class="note">
-      面板提供受控的本地任务启动，以及针对 QA 报告已识别问题的<b>单人定点修复</b>
-      （编辑落本地 TM 并留审计）。它不组织人工审核流程：没有审核队列、任务分发或多人审批；
-      批量人工翻译与校对统一在 ParaTranz（M5）完成。此处不提供
-      stage 变更入口；人工翻译与校对统一在 ParaTranz（M5）完成。
-      阶段状态由磁盘产物反推，不是运行态权威状态。
-    </div>
-  </section>
-
-  <div class="layout">
-    <section>
-      <h2>运行 <span class="chip" id="runCount"></span></h2>
-      <div class="runlist" id="runlist"><div class="empty">载入中…</div></div>
+    <section id="detailPanel">
+      <div class="tabs" id="tabs"></div>
+      <div id="tabBody"><div class="empty">左侧选择一次运行</div></div>
     </section>
-
-    <div>
-      <section id="detailPanel">
-        <h2>运行详情</h2>
-        <div class="tabs" id="tabs"></div>
-        <div id="tabBody"><div class="empty">左侧选择一次运行</div></div>
-      </section>
-
-      <section>
-        <h2>翻译记忆库</h2>
-        <div id="tmPanel"><div class="empty">载入中…</div></div>
-      </section>
-    </div>
-  </div>
+  </section>
+  <section id="projectStateSection" hidden>
+    <h1>项目状态</h1>
+    <div id="tmPanel"><div class="empty">载入中…</div></div>
+  </section>
+  <div id="taskStatus" class="note"></div>
+  <details id="about">
+    <summary>运行与审核说明</summary>
+    <p>任务之间串行执行；单个任务会按 provider.concurrency 并行翻译不同资源文件，正式 TM 仍由主线程统一提交。预设不保存 API Token 或压缩密码；release 的 AES 密码从 project.yaml 指定的环境变量读取。release 构建通过后，可在“制品”页显式发布到全部已配置 target。</p>
+    <p>面板提供受控的本地任务启动，以及针对 QA 报告已识别问题的<b>单人定点修复</b>（编辑落本地 TM 并留审计）。它不组织人工审核流程：没有审核队列、任务分发或多人审批；批量人工翻译与校对统一在 ParaTranz（M5）完成。此处不提供 stage 变更入口；人工翻译与校对统一在 ParaTranz（M5）完成。</p>
+    <p>阶段状态由磁盘产物反推，不是运行态权威状态。</p>
+  </details>
 </main>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -239,6 +301,44 @@ let selectedVariant = new URLSearchParams(window.location.search).get("variant")
 let qaFilter = { severity: "", code: "", q: "" };
 let qaOffset = 0;
 
+// The core dashboard also runs without the optional workflow presentation.
+const dashboard = window.LocalizerDashboard = {};
+const requests = new Map();
+// One writer per view. A new request supersedes even an A → B → A round-trip.
+// The owner check also discards responses for a detached editor or filter.
+function latestRequest(key, owner) {
+  const ticket = Symbol();
+  requests.set(key, ticket);
+  return () => requests.get(key) === ticket && (!owner || owner.isConnected);
+}
+
+function message(node, kind, text) {
+  node.className = "chip " + kind;
+  node.textContent = text;
+}
+
+// Views keep their DOM mounted so tab changes never discard a draft.
+function showView(view) {
+  document.body.dataset.view = view;
+  $("preparePanel").hidden = view !== "prepare";
+  $("runPanel").hidden = view !== "run";
+  $("projectStateSection").hidden = !["tm", "history"].includes(view);
+  $("menuToggle").checked = false;
+  for (const link of document.querySelectorAll("[data-open]")) {
+    if (link.dataset.open === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  window.scrollTo(0, 0);
+}
+
+document.querySelector("nav").addEventListener("click", (event) => {
+  const view = event.target.closest("[data-open]")?.dataset.open;
+  if (!view) return;
+  const tab = document.querySelector(`[data-project-state="${view}"]`);
+  if (tab) tab.click();
+  else showView(view);
+});
+
 function variantLabel(name) {
   const key = String(name || "").toLowerCase();
   if (["live", "ru"].includes(key)) return "RU 正式服";
@@ -246,30 +346,34 @@ function variantLabel(name) {
   return name || "单一资源目录";
 }
 
-function scopedApiPath(path) {
-  if (!selectedVariant) return path;
+function scopedApiPath(path, variant = selectedVariant) {
+  if (!variant) return path;
   const url = new URL(path, window.location.origin);
-  url.searchParams.set("variant", selectedVariant);
+  url.searchParams.set("variant", variant);
   return `${url.pathname}${url.search}`;
 }
 
-async function api(path) {
-  const target = scopedApiPath(path);
+async function api(path, variant = selectedVariant) {
+  const target = scopedApiPath(path, variant);
   const res = await fetch(target, { headers: { Accept: "application/json" } });
   if (!res.ok) throw new Error(`${res.status} ${path}`);
   return res.json();
 }
 
 async function postApi(path, payload) {
-  const bodyPayload = { ...payload, variant: selectedVariant };
-  const res = await fetch(path, {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json", "X-Localizer-Action": "1" },
-    body: JSON.stringify(bodyPayload),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.message || `${res.status} ${path}`);
-  return body;
+  const release = dashboard.workflow?.startAction();
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Localizer-Action": "1" },
+      body: JSON.stringify({ ...payload, variant: selectedVariant }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || `${res.status} ${path}`);
+    return body;
+  } finally {
+    release?.();
+  }
 }
 
 /* -------------------------------------------------------------- task run */
@@ -288,9 +392,20 @@ function taskPayload(includePreflight = false) {
 }
 
 function invalidatePreflight() {
+  if (requests.delete("preflight")) $("taskMessage").textContent = "";
   currentPreflight = null;
   $("launchTask").disabled = true;
   $("preflightPanel").innerHTML = `<div class="empty">参数已变化，请重新分析待翻译内容。</div>`;
+  dashboard.workflow?.refresh();
+}
+
+function staleRows(entries) {
+  return `<div class="scroll short" style="margin-top:8px"><table><thead><tr>
+        <th>资源 / 键</th><th>旧源文</th><th>新源文</th><th>旧译文 / 来源</th></tr></thead><tbody>
+        ${(entries || []).map((entry) => `<tr><td class="mono">${esc(entry.relative_path)}<br>${esc(entry.logical_key)}</td>
+          <td>${esc(entry.old_source)}</td><td>${esc(entry.new_source)}</td>
+          <td>${esc(entry.old_translation)}<br><span class="chip">${esc(entry.origin)}</span></td></tr>`).join("")}
+      </tbody></table></div>`;
 }
 
 function renderPreflight() {
@@ -313,12 +428,7 @@ function renderPreflight() {
   const stalePanel = stale.count ? `<div class="note" style="border-color:var(--err)">
       <b>需要人工确认：${num(stale.count)} 条 formal 记录对应的游戏源文已更新。</b><br>
       继续前会备份 SQLite TM，再退休这些旧记录；新译文仍由本次资源和 checkpoint 接管。
-      <div class="scroll short" style="margin-top:8px"><table><thead><tr>
-        <th>资源 / 键</th><th>旧源文</th><th>新源文</th><th>旧译文 / 来源</th></tr></thead><tbody>
-        ${stale.entries.map((entry) => `<tr><td class="mono">${esc(entry.relative_path)}<br>${esc(entry.logical_key)}</td>
-          <td>${esc(entry.old_source)}</td><td>${esc(entry.new_source)}</td>
-          <td>${esc(entry.old_translation)}<br><span class="chip">${esc(entry.origin)}</span></td></tr>`).join("")}
-      </tbody></table></div>
+      ${staleRows(stale.entries)}
       <div class="rowflex" style="margin-top:8px">
         <button class="action" id="confirmPreflightStale" type="button">备份并退休旧记录</button>
         <span class="muted" id="confirmPreflightStaleMsg">确认后需重新预检，防止计划在 TM 变更后失效。</span>
@@ -337,12 +447,14 @@ function renderPreflight() {
       <tbody>${rows}</tbody></table></div>` : `<div class="empty">所有词条均已有可用译文；启动后不会调用模型。</div>`}`;
   $("launchTask").disabled = Boolean(stale.count);
   $("confirmPreflightStale")?.addEventListener("click", async () => {
+    if (p !== currentPreflight) return;
     const button = $("confirmPreflightStale"), message = $("confirmPreflightStaleMsg");
     button.disabled = true; message.textContent = "正在备份并重新校验候选…";
     try {
       const result = await postApi("/api/tasks/confirm-stale", {
         preflight_id: p.preflight_id,
       });
+      if (currentPreflight !== p) return;
       currentPreflight = null;
       $("launchTask").disabled = true;
       $("preflightPanel").innerHTML = `<div class="note" style="border-color:var(--ok)">
@@ -378,21 +490,37 @@ function renderVariantOptions() {
 }
 
 async function switchVariant(variant, { updateTaskForm = true } = {}) {
-  selectedVariant = String(variant || "");
-  currentPreflight = null;
-  selectedRun = null;
-  detail = null;
+  const current = latestRequest("variant");
+  invalidatePreflight();
+  const form = $("taskMessage");
+  let summary, profiles, runPayload, taskPayload;
+  try {
+    summary = await api("/api/overview", variant || "");
+    if (!current()) return false;
+    const active = summary.project.active_variant || "";
+    [profiles, runPayload, taskPayload] = await Promise.all(
+      ["/api/task-profiles", "/api/runs", "/api/tasks"].map(path => api(path, active)));
+    if (!current()) return false;
+  } catch (err) {
+    if (current()) {
+      renderVariantOptions();
+      message(form, "err", err.message);
+    }
+    return false;
+  } finally {
+    if (current()) requests.delete("variant");
+  }
+  // Commit the new project atomically so an error never mixes resource roots.
+  requests.clear();
+  overview = summary;
+  selectedVariant = overview.project.active_variant || "";
+  selectedRun = detail = review.session = null;
   activeTab = "summary";
   qaOffset = 0;
-  overview = await api("/api/overview");
-  selectedVariant = overview.project.active_variant || "";
   const url = new URL(window.location.href);
   if (selectedVariant) url.searchParams.set("variant", selectedVariant);
   else url.searchParams.delete("variant");
   window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-  const [profiles, runPayload, taskPayload] = await Promise.all([
-    api("/api/task-profiles"), api("/api/runs"), api("/api/tasks"),
-  ]);
   taskProfiles = profiles.profiles;
   runs = runPayload.runs;
   tasks = taskPayload.tasks;
@@ -408,18 +536,11 @@ async function switchVariant(variant, { updateTaskForm = true } = {}) {
   renderVariantOptions(); renderTaskProfiles(); renderHeader(); renderTm();
   renderTaskStatus(); renderRuns(); renderPipeline();
   $("tabBody").innerHTML = `<div class="empty">左侧选择一次运行</div>`;
-  $("taskMessage").className = "chip ok";
-  $("taskMessage").textContent = `已切换到 ${variantLabel(selectedVariant)}`;
+  message(form, "ok", `已切换到 ${variantLabel(selectedVariant)}`);
+  dashboard.history?.reset();
+  return true;
 }
 
-// M6：对象级幂等跳过必须可见。GitHub/R2 摘要一致时会跳过重传，此前面板只显示
-// target:status，操作者看到"成功"却无法区分"真上传了"和"什么都没做"——
-// 而这两者在一次补发里是完全不同的结论。
-//
-// 抽成独立函数是为了**能被真正执行地测试**。它原来内联在 renderTaskStatus 里，
-// 测试只能断言源码里出现过 `o.skipped`/"上传"/"跳过" —— 于是把 filter 写成
-// `!o.skipped`（上传与跳过对调）依然全绿，而面板会把"上传 2 跳过 1"显示成
-// "上传 1 跳过 2"。tests/test_release_observability.py 现在用 node 执行这个函数。
 function publishSummary(target) {
   const objects = target.objects || [];
   // 旧回执没有 objects，更旧的回执有 objects 但没有 skipped 字段。
@@ -435,9 +556,10 @@ function publishSummary(target) {
 }
 
 function renderTaskStatus() {
+  dashboard.publish?.decorate();
   const latest = tasks[0];
   if (!latest) {
-    $("taskStatus").textContent = `当前 ${variantLabel(selectedVariant)} 暂无任务记录。`;
+    $("taskStatus").textContent = "";
     return;
   }
   const gate = latest.result?.quality_gate;
@@ -449,9 +571,6 @@ function renderTaskStatus() {
     : gate
     ? (gate.passed ? "QA 通过" : `QA 未通过：${num(gate.error_count)} error / ${num(gate.failed_unit_count)} failed`)
     : "QA 尚未完成";
-  // M6：对象级幂等跳过必须可见。GitHub/R2 摘要一致时会跳过重传，此前面板只显示
-  // target:status，操作者看到"成功"却无法区分"真上传了"和"什么都没做"——
-  // 而这两者在一次补发里是完全不同的结论。
   const publishDetail = publishing?.targets?.map((x) => publishSummary(x)).join(" / ");
   const detail = latest.status === "waiting_confirmation"
     ? `资源已更新，等待确认 ${num(latest.confirmation?.count)} 条 formal 记录`
@@ -472,28 +591,17 @@ function renderTaskStatus() {
 }
 
 function bindTaskForm() {
-  $("taskVariant").addEventListener("change", async () => {
-    try {
-      await switchVariant($("taskVariant").value);
-    } catch (err) {
-      selectedVariant = overview?.project?.active_variant || "";
-      renderVariantOptions();
-      $("taskMessage").className = "chip err";
-      $("taskMessage").textContent = err.message;
-    }
-  });
+  const notify = (kind, text) => message($("taskMessage"), kind, text);
+  $("taskVariant").addEventListener("change", () => switchVariant($("taskVariant").value));
   $("taskProfile").addEventListener("change", async () => {
+    requests.delete("variant");
+    requests.delete("profile");
+    renderVariantOptions();
     const profile = taskProfiles.find((p) => p.id === $("taskProfile").value);
     if (!profile) return;
-    try {
-      if (profile.variant && profile.variant !== selectedVariant) {
-        await switchVariant(profile.variant, { updateTaskForm: false });
-        $("taskProfile").value = profile.id;
-      }
-    } catch (err) {
-      $("taskMessage").className = "chip err";
-      $("taskMessage").textContent = err.message;
-      return;
+    if (profile.variant && profile.variant !== selectedVariant) {
+      if (!await switchVariant(profile.variant, { updateTaskForm: false })) return;
+      $("taskProfile").value = profile.id;
     }
     $("profileName").value = profile.name;
     $("taskVersion").value = profile.version;
@@ -506,51 +614,58 @@ function bindTaskForm() {
     $(id).addEventListener(id === "taskMode" ? "change" : "input", invalidatePreflight);
   }
   $("saveProfile").addEventListener("click", async () => {
+    if (requests.has("variant")) return;
+    const current = latestRequest("profile");
     try {
       const profile = await postApi("/api/task-profiles", {
         ...taskPayload(),
         id: $("taskProfile").value || undefined,
         name: $("profileName").value.trim(),
       });
-      taskProfiles = (await api("/api/task-profiles")).profiles;
+      if (!current()) return;
+      const result = await api("/api/task-profiles");
+      if (!current()) return;
+      taskProfiles = result.profiles;
       renderTaskProfiles(); $("taskProfile").value = profile.id;
-      $("taskMessage").className = "chip ok"; $("taskMessage").textContent = "预设已保存";
+      notify("ok", "预设已保存");
     } catch (err) {
-      $("taskMessage").className = "chip err"; $("taskMessage").textContent = err.message;
+      if (current()) notify("err", err.message);
     }
   });
   $("preflightTask").addEventListener("click", async () => {
-    $("preflightTask").disabled = true;
-    $("taskMessage").className = "chip warn";
-    $("taskMessage").textContent = "正在只读扫描资源与 TM…";
+    if (requests.has("variant")) return;
+    const current = latestRequest("preflight");
+    currentPreflight = null;
+    $("launchTask").disabled = $("preflightTask").disabled = true;
+    notify("warn", "正在只读扫描资源与 TM…");
     try {
-      currentPreflight = await postApi("/api/tasks/preflight", taskPayload());
+      const plan = await postApi("/api/tasks/preflight", taskPayload());
+      if (!current()) return;
+      currentPreflight = plan;
       renderPreflight();
-      $("launchTask").disabled = Boolean(currentPreflight.stale_formal?.count);
-      $("taskMessage").className = "chip ok";
-      $("taskMessage").textContent = `预检完成：${num(currentPreflight.pending_units)} 条待翻译`;
+      notify("ok", `预检完成：${num(plan.pending_units)} 条待翻译`);
     } catch (err) {
+      if (!current()) return;
       currentPreflight = null;
       $("launchTask").disabled = true;
       $("preflightPanel").innerHTML = `<div class="empty">预检失败：${esc(err.message)}</div>`;
-      $("taskMessage").className = "chip err"; $("taskMessage").textContent = err.message;
+      notify("err", err.message);
     } finally {
       $("preflightTask").disabled = false;
     }
   });
   $("launchTask").addEventListener("click", async () => {
+    const plan = currentPreflight;
     try {
-      if (!currentPreflight) throw new Error("请先分析待翻译内容");
+      if (!plan) throw new Error("请先分析待翻译内容");
       const task = await postApi("/api/tasks/run", taskPayload(true));
+      if (plan !== currentPreflight) return;
       $("taskRunId").value = task.run_id;
-      $("taskMessage").className = "chip ok"; $("taskMessage").textContent = "任务已入队";
+      notify("ok", "任务已入队");
       currentPreflight = null; $("launchTask").disabled = true;
-      tasks = (await api("/api/tasks")).tasks; renderTaskStatus();
-      activeTab = "live";
-      await refresh();
-      await selectRun(task.run_id);
+      await openQueuedRun(task.run_id);
     } catch (err) {
-      $("taskMessage").className = "chip err"; $("taskMessage").textContent = err.message;
+      if (plan === currentPreflight) notify("err", err.message);
     }
   });
 }
@@ -558,6 +673,7 @@ function bindTaskForm() {
 /* ---------------------------------------------------------------- pipeline */
 
 function renderPipeline() {
+  if (dashboard.workflow) return dashboard.workflow.refresh();
   if (!overview) return;
   const current = detail?.stage || null;
   const order = overview.pipeline.map((s) => s.key);
@@ -581,7 +697,7 @@ function renderPipeline() {
 /* ------------------------------------------------------------------- runs */
 
 function renderRuns() {
-  $("runCount").textContent = `${runs.length} 次`;
+  $("runCount").textContent = num(runs.length);
   if (!runs.length) {
     $("runlist").innerHTML = `<div class="empty">工作区与输出目录下暂无运行记录</div>`;
     return;
@@ -594,25 +710,45 @@ function renderRuns() {
       : "";
     return `<div class="run" data-run="${esc(r.run_id)}"
               aria-selected="${r.run_id === selectedRun}">
-      <div class="id">${esc(r.run_id)}</div>
-      <div class="meta">${r.modes.map((m) => `<span class="chip">${m}</span>`).join(" ")} ${gate}
+      <div class="id" data-i18n-raw>${esc(r.run_id)}</div>
+      <div class="meta">${r.modes.map((m) => `<span class="chip">${esc(m)}</span>`).join(" ")} ${gate}
         ${r.task?.parent_run_id ? `<span class="chip">↳ ${esc(r.task.parent_run_id)}</span>` : ""}</div>
-      <div class="meta">${esc(r.stage?.note || "")}</div>
+      <div class="stage-line" title="${esc(r.stage?.note || "")}">${esc(r.stage?.key || "暂无阶段证据")}${r.stage?.note ? " · " + esc(r.stage.note) : ""}</div>
       ${p ? `<div class="bar"><i style="width:${p.percent}%"></i></div>
              <div class="meta">${num(p.succeeded)}/${num(p.total)} 成功 · ${p.percent}%</div>` : ""}
     </div>`;
   }).join("");
   $("runlist").querySelectorAll(".run").forEach((el) =>
     el.addEventListener("click", () => selectRun(el.dataset.run)));
+  dashboard.workflow?.decorateRuns();
 }
 
-async function selectRun(runId) {
+async function openQueuedRun(runId) {
+  activeTab = "live";
+  await Promise.all([selectRun(runId), refresh(null, false)]);
+}
+
+async function selectRun(runId, open = true) {
+  if (open) showView("run");
+  if (selectedRun === runId && detail && activeTab === "review") return;
+  const current = latestRequest("run");
+  requests.delete("tab");
   selectedRun = runId;
+  detail = review.session = null;
+  $("tabBody").innerHTML = `<div class="empty">载入中…</div>`;
   renderRuns();
-  detail = await api(`/api/runs/${encodeURIComponent(runId)}`);
-  renderPipeline();
-  renderTabs();
-  await renderTab();
+  try {
+    const result = await api(`/api/runs/${encodeURIComponent(runId)}`);
+    if (!current()) return;
+    detail = result;
+    renderPipeline();
+    renderTabs();
+    await renderTab();
+  } catch (err) {
+    if (!current()) return;
+    requests.delete("run");
+    $("tabBody").innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
 }
 
 /* ------------------------------------------------------------------- tabs */
@@ -630,16 +766,23 @@ function renderTabs() {
   $("tabs").innerHTML = TABS.map(([k, label]) =>
     `<button data-tab="${k}" aria-selected="${k === activeTab}">${label}</button>`).join("");
   $("tabs").querySelectorAll("button").forEach((b) =>
-    b.addEventListener("click", async () => { activeTab = b.dataset.tab; renderTabs(); await renderTab(); }));
+    b.addEventListener("click", () => {
+      if (activeTab === "review" && b.dataset.tab === activeTab && review.session) return;
+      activeTab = b.dataset.tab; renderTabs(); renderTab();
+    }));
+  dashboard.workflow?.decorateTabs();
 }
 
 async function renderTab() {
   if (!detail) return;
   const body = $("tabBody");
-  if (activeTab === "review") { await renderReview(); return; }
-  if (activeTab === "summary") {
+  const current = latestRequest("tab");
+  review.session = null;
+  if (activeTab === "review") await renderReview(current);
+  else if (activeTab === "summary") {
     const task = detail.task;
     if (task?.error?.type === "StaleFormalEntryError" && !task.confirmation) {
+      body.innerHTML = `<div class="empty">载入中…</div>`;
       try {
         task.confirmation = await api(
           `/api/tasks/stale-formal?run_id=${encodeURIComponent(selectedRun)}`
@@ -648,6 +791,7 @@ async function renderTab() {
         task.confirmation_error = err.message;
       }
     }
+    if (!current()) return;
     body.innerHTML = viewSummary(); bindSummary();
   }
   else if (activeTab === "live") body.innerHTML = viewLive();
@@ -655,6 +799,9 @@ async function renderTab() {
   else if (activeTab === "artifact") { body.innerHTML = viewArtifact(); bindArtifact(); }
   else if (activeTab === "files") { body.innerHTML = viewFiles(); bindFiles(); }
   else if (activeTab === "qa") { body.innerHTML = viewQaShell(); bindQa(); await loadQa(); }
+  if (!current()) return;
+  dashboard.workflow?.onTab();
+  dashboard.publish?.decorate();
 }
 
 function unavailable(node) {
@@ -708,13 +855,7 @@ function viewSummary() {
         <b>执行已暂停，等待确认 ${num(confirmation.count)} 条过期 formal 记录。</b><br>
         这是游戏资源更新后的源文漂移，不是 QA 仍在执行。确认后会先备份 TM、退休旧记录，
         再恢复同一 run_id；checkpoint 中已成功的译文不会重新请求 Provider。
-        <div class="scroll short" style="margin-top:8px"><table><thead><tr>
-          <th>资源 / 键</th><th>旧源文</th><th>新源文</th><th>旧译文 / 来源</th></tr></thead><tbody>
-          ${(confirmation.entries || []).map((entry) => `<tr>
-            <td class="mono">${esc(entry.relative_path)}<br>${esc(entry.logical_key)}</td>
-            <td>${esc(entry.old_source)}</td><td>${esc(entry.new_source)}</td>
-            <td>${esc(entry.old_translation)}<br><span class="chip">${esc(entry.origin)}</span></td></tr>`).join("")}
-        </tbody></table></div>
+        ${staleRows(confirmation.entries)}
         <div class="rowflex" style="margin-top:8px">
           <button class="action" id="confirmRunStale" type="button">备份、退休并继续原任务</button>
           <span class="muted" id="confirmRunStaleMsg">不会删除 checkpoint。</span>
@@ -722,10 +863,10 @@ function viewSummary() {
     : detail.task?.confirmation_error
       ? `<div class="note" style="border-color:var(--err)">无法生成 formal 确认清单：${esc(detail.task.confirmation_error)}</div>`
       : "";
-  return `<div class="rowflex" style="gap:24px">
-      <div style="flex:1 1 300px"><h3 style="font-size:13px;margin:0 0 8px">翻译进度</h3>${progress}</div>
-      <div style="flex:1 1 300px"><h3 style="font-size:13px;margin:0 0 8px">QA 与闸门</h3>${qa}</div>
-      <div style="flex:1 1 360px"><h3 style="font-size:13px;margin:0 0 8px">模型运行</h3>${runtime}</div>
+  return `<div class="summary-grid">
+      <div><h3>翻译进度</h3>${progress}</div>
+      <div><h3>QA 与闸门</h3>${qa}</div>
+      <div><h3>模型运行</h3>${runtime}</div>
     </div>${confirmPanel}${lineage}
     <div class="note">路径：<span class="mono">${esc(detail.paths.workspace || "—")}</span></div>`;
 }
@@ -737,8 +878,7 @@ function bindSummary() {
     try {
       const result = await postApi("/api/tasks/confirm-stale", { run_id: selectedRun });
       message.textContent = `已退休 ${num(result.removed)} 条，原任务已重新入队。`;
-      tasks = (await api("/api/tasks")).tasks;
-      renderTaskStatus(); activeTab = "live"; await refresh();
+      if (button.isConnected) await openQueuedRun(selectedRun);
     } catch (err) {
       button.disabled = false; message.textContent = err.message;
     }
@@ -898,22 +1038,18 @@ function viewArtifact() {
 }
 
 function bindArtifact() {
-  const button = $("publishRelease"), message = $("publishMessage");
+  const button = $("publishRelease"), status = $("publishMessage");
   if (!button) return;
   button.addEventListener("click", async () => {
     button.disabled = true;
-    message.className = "chip warn";
-    message.textContent = "发布任务入队中…";
+    message(status, "warn", "发布任务入队中…");
     try {
       const task = await postApi("/api/tasks/publish", { run_id: selectedRun });
-      message.className = "chip ok";
-      message.textContent = `发布任务 ${task.task_id.slice(0, 8)} 已入队；将依次尝试全部 target`;
-      tasks = (await api("/api/tasks")).tasks;
-      renderTaskStatus();
+      message(status, "ok", `发布任务 ${task.task_id.slice(0, 8)} 已入队；将依次尝试全部 target`);
+      if (button.isConnected) await refresh(null, false);
     } catch (err) {
       button.disabled = false;
-      message.className = "chip err";
-      message.textContent = err.message;
+      message(status, "err", err.message);
     }
   });
 }
@@ -932,13 +1068,17 @@ function bindFiles() {
   $("tabBody").querySelectorAll("a[data-file]").forEach((a) =>
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
-      const view = $("fileView");
+      const view = $("fileView"), current = latestRequest("file", view);
       view.hidden = false;
       view.textContent = "载入中…";
       try {
         const payload = await api(`/api/file?path=${encodeURIComponent(a.dataset.file)}`);
+        if (!current()) return;
         view.textContent = (payload.truncated ? "（已截断，仅显示末尾 256 KB）\n\n" : "") + payload.text;
-      } catch (err) { view.textContent = `读取失败：${err.message}`; }
+      } catch (err) {
+        if (!current()) return;
+        view.textContent = `读取失败：${err.message}`;
+      }
       view.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }));
 }
@@ -960,29 +1100,33 @@ function viewQaShell() {
 const QA_PAGE = 200;
 
 function bindQa() {
-  const trigger = () => {
-    // 换筛选条件必须回到第一页，否则会停在一个超出新结果集的 offset 上，
-    // 看起来像「没有匹配的问题」。
+  const query = $("qaQ");
+  let timer;
+  const trigger = (delay = 0) => {
+    clearTimeout(timer);
+    requests.delete("qa");
     qaOffset = 0;
-    qaFilter = { severity: $("qaSev").value, code: $("qaCode").value, q: $("qaQ").value };
-    loadQa();
+    qaFilter = { severity: $("qaSev").value, code: $("qaCode").value, q: query.value };
+    if (delay) timer = setTimeout(() => { if (query.isConnected) loadQa(); }, delay);
+    else loadQa();
   };
-  $("qaSev").value = qaFilter.severity; $("qaCode").value = qaFilter.code; $("qaQ").value = qaFilter.q;
-  $("qaSev").addEventListener("change", trigger);
-  $("qaCode").addEventListener("change", trigger);
-  let timer; $("qaQ").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(trigger, 250); });
+  $("qaSev").value = qaFilter.severity; $("qaCode").value = qaFilter.code; query.value = qaFilter.q;
+  for (const id of ["qaSev", "qaCode"]) $(id).addEventListener("change", () => trigger());
+  query.addEventListener("input", () => trigger(250));
 }
 
 async function loadQa() {
-  const qs = new URLSearchParams();
-  if (qaFilter.severity) qs.set("severity", qaFilter.severity);
-  if (qaFilter.code) qs.set("code", qaFilter.code);
-  if (qaFilter.q) qs.set("q", qaFilter.q);
-  // 服务端一直支持 limit/offset，前端从来没传过 —— 真机 2936 条里第 201 条
-  // 之后在 UI 上根本够不着，而且页脚还写着「用筛选缩小范围」，像是设计如此。
-  qs.set("limit", String(QA_PAGE));
-  qs.set("offset", String(qaOffset));
-  const payload = await api(`/api/runs/${encodeURIComponent(selectedRun)}/qa?${qs}`);
+  const current = latestRequest("qa", $("qaBody"));
+  const qs = new URLSearchParams({ limit: QA_PAGE, offset: qaOffset });
+  for (const [key, value] of Object.entries(qaFilter)) if (value) qs.set(key, value);
+  let payload;
+  try {
+    payload = await api(`/api/runs/${encodeURIComponent(selectedRun)}/qa?${qs}`);
+  } catch (err) {
+    if (current()) $("qaBody").textContent = err.message;
+    return;
+  }
+  if (!current()) return;
   if (!payload.available) { $("qaBody").innerHTML = unavailable(payload); $("qaCount").textContent = ""; return; }
   $("qaCount").textContent = `${num(payload.total)} 条`;
   if (!payload.issues.length) {
@@ -1034,32 +1178,38 @@ function bindQaPager(payload) {
 /* ----------------------------------------------------------------- review */
 
 let review = { view: "glossary", session: null, rows: [], selected: null, detail: null,
-               busy: false };
+               busy: false, edits: 0 };
+
+$("tabBody").addEventListener("input", () => {
+  if (activeTab === "review") review.edits++;
+});
 
 function reviewApi(path, params) {
   const qs = new URLSearchParams(params || {});
   return api(`/api/runs/${encodeURIComponent(selectedRun)}/review/${path}?${qs}`);
 }
 
-async function renderReview() {
+async function renderReview(current) {
   const body = $("tabBody");
+  body.innerHTML = `<div class="empty">载入中…</div>`;
   try {
-    review.session = await reviewApi("session");
+    const session = await reviewApi("session");
+    if (!current()) return;
+    if (!session.available) { body.innerHTML = unavailable(session); return; }
+    review.session = session;
+    body.innerHTML = reviewShell();
+    bindReviewShell();
+    await loadReviewQueue();
   } catch (err) {
-    body.innerHTML = `<div class="empty">审查视图不可用：${esc(err.message)}</div>`;
-    return;
+    if (current()) body.innerHTML = `<div class="empty">审查视图不可用：${esc(err.message)}</div>`;
   }
-  if (!review.session.available) { body.innerHTML = unavailable(review.session); return; }
-  body.innerHTML = reviewShell();
-  bindReviewShell();
-  await loadReviewQueue();
 }
 
 function reviewShell() {
   const c = review.session.counters;
   const inheritedVersion = detail.task?.version
     || detail.artifact?.metadata?.release?.version
-    || initial.project.game_version
+    || overview.project.game_version
     || "";
   const views = [
     ["glossary", `术语 ${num(c.glossary_clusters)} 个决策`],
@@ -1097,6 +1247,7 @@ function reviewShell() {
       ${views.map(([k, label]) =>
         `<button class="secondary" data-rview="${k}" ${k === review.view ? 'aria-selected="true"' : ""}
           >${esc(label)}</button>`).join("")}
+      ${dashboard.recovery?.tab() || ""}
       <span class="grow"></span>
       <span class="chip" id="reviewCounters"></span>
     </div>
@@ -1111,7 +1262,8 @@ function reviewShell() {
 function bindReviewShell() {
   document.querySelectorAll("[data-rview]").forEach((b) =>
     b.addEventListener("click", async () => {
-      review.view = b.dataset.rview; review.selected = null; review.detail = null;
+      if (review.view === b.dataset.rview && review.rows.length) return;
+      review.view = b.dataset.rview;
       document.querySelectorAll("[data-rview]").forEach((o) =>
         o.setAttribute("aria-selected", String(o.dataset.rview === review.view)));
       await loadReviewQueue();
@@ -1121,11 +1273,10 @@ function bindReviewShell() {
 }
 
 async function launchRebuild() {
-  const button = $("launchRebuild"), message = $("rebuildMsg");
+  const button = $("launchRebuild"), status = $("rebuildMsg");
   const parentRunId = selectedRun;
   button.disabled = true;
-  message.className = "chip warn";
-  message.textContent = "正在创建子运行…";
+  message(status, "warn", "正在创建子运行…");
   try {
     const task = await postApi("/api/tasks/rebuild", {
       parent_run_id: parentRunId,
@@ -1133,16 +1284,10 @@ async function launchRebuild() {
       version: $("rebuildVersion").value.trim(),
       mode: $("rebuildMode").value,
     });
-    message.className = "chip ok";
-    message.textContent = `子运行 ${task.run_id} 已入队，目标版本 ${task.version}`;
-    tasks = (await api("/api/tasks")).tasks;
-    renderTaskStatus();
-    activeTab = "live";
-    await refresh();
-    await selectRun(task.run_id);
+    message(status, "ok", `子运行 ${task.run_id} 已入队，目标版本 ${task.version}`);
+    if (button.isConnected) await openQueuedRun(task.run_id);
   } catch (err) {
-    message.className = "chip err";
-    message.textContent = err.message;
+    message(status, "err", err.message);
     button.disabled = false;
   }
 }
@@ -1164,10 +1309,43 @@ function reviewNote(text, kind) {
 async function loadReviewQueue() {
   const box = $("reviewQueue");
   if (!box) return;
-  box.innerHTML = `<div class="empty">载入中…</div>`;
+  const current = latestRequest("queue", box), view = review.view;
+  requests.delete("row");
+  review.selected = review.detail = null;
+  review.rows = [];
+  dashboard.workflow?.resetDraft();
+  $("reviewKeys").textContent = $("reviewDetail").textContent = "";
+  box.innerHTML = `<div class="empty">${view === "recovery" ? "载入变更历史…" : "载入中…"}</div>`;
+  const [path, params, key] = {
+    glossary: ["glossary", undefined, "clusters"],
+    groups: ["groups", { limit: 200 }, "groups"],
+    recovery: ["recovery", { action: "unify", limit: 100 }, "operations"],
+  }[view] || ["units", { code: view, limit: 200 }, "units"];
+  try {
+    const payload = await reviewApi(path, params);
+    if (!current()) return;
+    review.rows = payload[key] || [];
+    renderReviewRows(box);
+  } catch (err) {
+    if (!current()) return;
+    box.innerHTML = `<div class="empty">${view === "recovery" ? "读取变更历史失败：" : ""}${esc(err.message)}</div>`;
+    $("reviewDetail").innerHTML = `<div class="empty">请刷新后重试</div>`;
+    return;
+  }
+  box.querySelectorAll(".qitem").forEach((el) =>
+    el.addEventListener("click", () => {
+      const index = Number(el.dataset.idx);
+      if (review.selected !== index) selectReviewRow(index);
+    }));
+  if (review.rows.length) await selectReviewRow(0);
+  else $("reviewDetail").innerHTML = `<div class="empty">${view === "recovery" ? "没有可恢复操作" : "这个队列是空的"}</div>`;
+  if (current() && !review.rows.length) dashboard.workflow?.decorateActions();
+}
+
+function renderReviewRows(box) {
   const c = review.session.counters;
+  if (review.view === "recovery") return dashboard.recovery.renderRows(box);
   if (review.view === "glossary") {
-    review.rows = (await reviewApi("glossary")).clusters;
     box.innerHTML = review.rows.length ? review.rows.map((x, i) => `
       <div class="qitem" data-idx="${i}" ${i === 0 ? 'aria-selected="true"' : ""}>
         <div class="mono">${esc(x.source_term)} → ${esc(x.required_target)}</div>
@@ -1178,7 +1356,6 @@ async function loadReviewQueue() {
       `本队列把 <b>${num(c.glossary_violations)}</b> 条违规压成 <b>${num(review.rows.length)}</b>`
       + ` 个术语决策。<b>这是唯一能解发布阻断的队列。</b>`;
   } else if (review.view === "groups") {
-    review.rows = (await reviewApi("groups", { limit: 200 })).groups;
     box.innerHTML = review.rows.length ? review.rows.map((g, i) => `
       <div class="qitem${g.resolved ? " done" : ""}" data-idx="${i}" ${i === 0 ? 'aria-selected="true"' : ""}>
         <div class="src">${esc(g.source.slice(0, 90))}</div>
@@ -1207,7 +1384,6 @@ async function loadReviewQueue() {
       + `<span style="color:var(--warn)">${esc(review.session.notes.same_source)}</span>`;
     $("syncMajorities")?.addEventListener("click", syncMajorities);
   } else {
-    review.rows = (await reviewApi("units", { code: review.view, limit: 200 })).units;
     const doneCount = review.rows.filter((u) => u.resolved).length;
     box.innerHTML = review.rows.length ? review.rows.map((u, i) => `
       <div class="qitem${u.resolved ? " done" : ""}" data-idx="${i}" ${i === 0 ? 'aria-selected="true"' : ""}>
@@ -1220,25 +1396,15 @@ async function loadReviewQueue() {
       `已修复 <b>${num(doneCount)}</b>/${num(review.rows.length)} 条，已修复的排在列表底部。<br>`
       + `本地重新校验不调用模型，也不产生费用。`;
   }
-  box.querySelectorAll(".qitem").forEach((el) =>
-    el.addEventListener("click", () => selectReviewRow(Number(el.dataset.idx))));
-  if (review.rows.length) await selectReviewRow(0);
-  else $("reviewDetail").innerHTML = `<div class="empty">这个队列是空的</div>`;
 }
 
 async function syncMajorities() {
   const reason = $("majorityReason").value.trim();
   if (!reason) { reviewNote("请填写批量同步理由 —— 每个组的决策都会进入审计日志。", "warn"); return; }
-  const button = $("syncMajorities"), message = $("majorityMsg");
+  const button = $("syncMajorities");
   button.disabled = true;
-  message.className = "chip warn";
-  message.textContent = "正在同步…";
-  try {
-    const result = await postApi("/api/review/unify-majorities", {
-      run_id: selectedRun,
-      reason,
-      expected_log_revision: review.session.log_revision,
-    });
+  message($("majorityMsg"), "warn", "正在同步…");
+  await runReviewAction("/api/review/unify-majorities", { reason }, (result) => {
     const complete = result.groups_incomplete === 0;
     reviewNote(
       `多数派同步：完成 ${result.groups_completed}/${result.groups_eligible} 个可判定组，`
@@ -1247,44 +1413,50 @@ async function syncMajorities() {
         + (complete ? "" : " 存在受保护或校验失败的组，请逐组查看。"),
       complete ? "ok" : "warn",
     );
-    review.session = await reviewApi("session");
-    await loadReviewQueue();
-  } catch (err) {
-    message.className = "chip err";
-    message.textContent = err.message;
-    button.disabled = false;
-  }
+  }, (err) => message($("majorityMsg"), "err", err.message));
+  button.disabled = false;
 }
 
 async function selectReviewRow(index) {
+  const row = review.rows[index], panel = $("reviewDetail");
+  if (!row || !panel) return;
+  const current = latestRequest("row", panel);
   review.selected = index;
+  review.detail = null;
+  dashboard.workflow?.resetDraft();
   document.querySelectorAll("#reviewQueue .qitem").forEach((el) =>
     el.setAttribute("aria-selected", String(Number(el.dataset.idx) === index)));
-  const row = review.rows[index];
-  if (!row) return;
-  if (review.view === "glossary") { await renderClusterDetail(row); return; }
-  const identity = review.view === "groups"
-    ? row.members[0].stable_identity : row.stable_identity;
-  review.detail = await reviewApi("unit", { stable_identity: identity });
-  if (review.view === "groups") renderGroupDetail(row);
-  else renderUnitDetail(review.detail);
-}
-
-function highlight(text, spans, cls) {
-  if (!spans || !spans.length) return esc(text);
-  let out = "", cursor = 0;
-  for (const span of spans) {
-    if (span.start < cursor) continue;
-    out += esc(text.slice(cursor, span.start));
-    out += `<mark class="${cls}">${esc(text.slice(span.start, span.end))}</mark>`;
-    cursor = span.end;
+  panel.innerHTML = `<div class="empty">载入中…</div>`;
+  try {
+    if (review.view === "recovery") return dashboard.recovery.renderDetail(row);
+    if (review.view === "glossary") return await renderClusterDetail(row, current);
+    const group = review.view === "groups";
+    const stable_identity = (group ? row.members[0] : row).stable_identity;
+    const unit = await reviewApi("unit", { stable_identity });
+    if (!current()) return;
+    review.detail = unit;
+    if (group) {
+      renderGroupDetail(row);
+      dashboard.recovery?.preview(row);
+    } else renderUnitDetail(unit);
+  } catch (err) {
+    if (current()) {
+      review.selected = null;
+      panel.textContent = err.message;
+    }
+  } finally {
+    if (current()) dashboard.workflow?.decorateActions();
   }
-  return out + esc(text.slice(cursor));
 }
 
 function visibleBreaks(text) {
   return esc(text).replace(/\r\n|\r|\n/g, (value) =>
     `<span class="newline-marker" title="${value === "\r\n" ? "CRLF" : value === "\r" ? "CR" : "LF"}">↵</span>\n`);
+}
+
+function recoveryText(value, emptyLabel) {
+  return value == null ? `<span class="muted">${esc(emptyLabel)}</span>`
+    : `<span class="visible-text">${visibleBreaks(String(value))}</span>`;
 }
 
 function highlightVisible(text, spans, cls) {
@@ -1303,7 +1475,18 @@ function lineBreakCount(text) {
   return (String(text || "").match(/\r\n|\r|\n/g) || []).length;
 }
 
-async function renderClusterDetail(cluster) {
+async function recheck(output, edits, scope) {
+  const revision = review.edits;
+  const current = () => output.isConnected && revision === review.edits;
+  try {
+    const result = await postApi("/api/review/recheck", { run_id: selectedRun, edits, scope });
+    if (current()) return result;
+  } catch (err) {
+    if (current()) output.textContent = err.message;
+  }
+}
+
+async function renderClusterDetail(cluster, current) {
   const firstFile = (cluster.files || [])[0] || "";
   let clusterUnits = [];
   try {
@@ -1311,8 +1494,9 @@ async function renderClusterDetail(cluster) {
       cluster_id: cluster.cluster_id,
     })).units || [];
   } catch (err) {
-    reviewNote(err.message, "err");
+    if (current()) reviewNote(err.message, "err");
   }
+  if (!current()) return;
   $("reviewDetail").innerHTML = `
     <h3 style="margin:0 0 10px;font-size:14px">${esc(cluster.source_term)} → ${esc(cluster.required_target)}</h3>
     <dl class="kv">
@@ -1362,16 +1546,18 @@ async function renderClusterDetail(cluster) {
       <span class="muted">只修改当前术语的 exclude_scope；旧 QA 报告保持不变，需增量重建后才有权威结论。</span>
     </div>
     <div id="clusterResult"></div>`;
+  const field = (kind, id) => document.querySelector(`[data-cluster-${kind}="${CSS.escape(id)}"]`);
+  function clusterEdits(changedOnly) {
+    const edits = Object.create(null);
+    for (const unit of clusterUnits) {
+      const value = field("text", unit.stable_identity).value;
+      if (!changedOnly || value !== (unit.current_translation || "")) edits[unit.stable_identity] = value;
+    }
+    return edits;
+  }
   $("clusterRecheck").addEventListener("click", async () => {
-    const edits = {};
-    clusterUnits.forEach((unit) => {
-      edits[unit.stable_identity] = document.querySelector(
-        `[data-cluster-text="${CSS.escape(unit.stable_identity)}"]`
-      )?.value || "";
-    });
-    const result = await postApi("/api/review/recheck", {
-      run_id: selectedRun, edits, scope: `cluster:${cluster.cluster_id}`,
-    });
+    const result = await recheck($("clusterResult"), clusterEdits(false), `cluster:${cluster.cluster_id}`);
+    if (!result) return;
     const remaining = result.verdicts.filter((v) => v.remaining.includes("glossary_violation"));
     $("clusterResult").innerHTML = `<div class="note">
       重判 ${num(result.verdicts.length)} 条，仍违规 <b>${num(remaining.length)}</b> 条。
@@ -1379,44 +1565,24 @@ async function renderClusterDetail(cluster) {
   });
   document.querySelectorAll("[data-cluster-check]").forEach((button) =>
     button.addEventListener("click", async () => {
-      const identity = button.dataset.clusterCheck;
-      const text = document.querySelector(
-        `[data-cluster-text="${CSS.escape(identity)}"]`
-      ).value;
-      try {
-        const result = await postApi("/api/review/recheck", {
-          run_id: selectedRun, edits: { [identity]: text },
-        });
-        const verdict = result.verdicts[0] || { fixed: [], remaining: [], introduced: [] };
-        document.querySelector(`[data-cluster-result="${CSS.escape(identity)}"]`).textContent =
-          `已消解 ${verdict.fixed.join(", ") || "—"}；仍有 ${verdict.remaining.join(", ") || "—"}`
-          + `；新增 ${verdict.introduced.join(", ") || "—"}`;
-      } catch (err) {
-        document.querySelector(`[data-cluster-result="${CSS.escape(identity)}"]`).textContent = err.message;
-      }
+      const id = button.dataset.clusterCheck, output = field("result", id);
+      const result = await recheck(output, { [id]: field("text", id).value });
+      if (!result) return;
+      const verdict = result.verdicts[0] || { fixed: [], remaining: [], introduced: [] };
+      output.textContent = `已消解 ${verdict.fixed.join(", ") || "—"}；仍有 ${verdict.remaining.join(", ") || "—"}`
+        + `；新增 ${verdict.introduced.join(", ") || "—"}`;
     }));
   $("clusterCommitChanged").addEventListener("click", async () => {
     const reason = $("clusterCommitReason").value.trim();
     if (!reason) { reviewNote("请填写修改理由 —— 它会进入决策日志。", "warn"); return; }
-    const edits = {};
-    clusterUnits.forEach((unit) => {
-      const value = document.querySelector(
-        `[data-cluster-text="${CSS.escape(unit.stable_identity)}"]`
-      ).value;
-      if (value !== (unit.current_translation || "")) edits[unit.stable_identity] = value;
-    });
+    const edits = clusterEdits(true);
     if (!Object.keys(edits).length) {
       reviewNote("没有检测到译文修改。", "warn"); return;
     }
     if (Object.keys(edits).length > 100) {
       reviewNote("一次最多落表 100 条，请分批修改提交。", "warn"); return;
     }
-    await runReviewAction(() => postApi("/api/review/commit", {
-      run_id: selectedRun,
-      edits,
-      reason,
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/commit", { edits, reason });
   });
   $("clusterExclude").addEventListener("click", async () => {
     const path = $("clusterExcludePath").value.trim();
@@ -1425,13 +1591,7 @@ async function renderClusterDetail(cluster) {
       reviewNote("请填写排除路径与理由。", "warn");
       return;
     }
-    await runReviewAction(() => postApi("/api/review/glossary-exclude", {
-      run_id: selectedRun,
-      cluster_id: cluster.cluster_id,
-      path_glob: path,
-      reason,
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/glossary-exclude", { cluster_id: cluster.cluster_id, path_glob: path, reason });
   });
 }
 
@@ -1471,10 +1631,7 @@ function renderGroupDetail(group) {
   const unify = async (text) => {
     const reason = $("groupReason").value.trim();
     if (!reason) { reviewNote("请填写定稿理由 —— 它会进决策日志。", "warn"); return; }
-    await runReviewAction(() => postApi("/api/review/unify", {
-      run_id: selectedRun, group_id: group.group_id, translation: text, reason,
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/unify", { group_id: group.group_id, translation: text, reason });
   };
   document.querySelectorAll("[data-unify]").forEach((b) =>
     b.addEventListener("click", () => unify(group.variants[Number(b.dataset.unify)].translation)));
@@ -1521,9 +1678,8 @@ function renderUnitDetail(unit) {
       `换行数量：源文 ${lineBreakCount(unit.source_text)} · 译文 ${lineBreakCount($("unitText").value)}`;
   });
   $("unitCheck").addEventListener("click", async () => {
-    const result = await postApi("/api/review/recheck", {
-      run_id: selectedRun, edits: { [unit.stable_identity]: $("unitText").value },
-    });
+    const result = await recheck($("unitResult"), { [unit.stable_identity]: $("unitText").value });
+    if (!result) return;
     const v = result.verdicts[0] || { fixed: [], remaining: [], introduced: [] };
     $("unitResult").innerHTML = `<div class="note">
       已消解 <b>${esc(v.fixed.join(", ") || "—")}</b> · 仍存在 <b>${esc(v.remaining.join(", ") || "—")}</b>
@@ -1535,31 +1691,29 @@ function renderUnitDetail(unit) {
   $("unitCommit").addEventListener("click", async () => {
     const reason = $("unitReason").value.trim();
     if (!reason) { reviewNote("请填写修改理由 —— 它会进决策日志。", "warn"); return; }
-    await runReviewAction(() => postApi("/api/review/commit", {
-      run_id: selectedRun, reason,
-      edits: { [unit.stable_identity]: $("unitText").value },
-      expected_log_revision: review.session.log_revision,
-    }));
+    await runReviewAction("/api/review/commit", { reason, edits: { [unit.stable_identity]: $("unitText").value } });
   });
   $("unitDraft").addEventListener("click", () =>
     markReview(unit.stable_identity, "draft", $("unitText").value));
 }
 
-async function markReview(targetId, action, translation) {
-  await runReviewAction(() => postApi("/api/review/decisions", {
-    run_id: selectedRun,
-    items: [{ target_id: targetId, action, translation }],
-    expected_log_revision: review.session.log_revision,
-  }));
+function markReview(targetId, action, translation) {
+  return runReviewAction("/api/review/decisions", { items: [{ target_id: targetId, action, translation }] });
 }
 
-async function runReviewAction(fn) {
+async function runReviewAction(path, payload, report, fail) {
   if (review.busy) return;
+  const { session, edits } = review, row = requests.get("row");
+  const current = () => review.session === session && requests.get("row") === row;
   review.busy = true;
   try {
-    const result = await fn();
+    const result = await postApi(path, {
+      ...payload, run_id: selectedRun, expected_log_revision: session.log_revision,
+    });
+    if (!current()) return;
     // written < requested 一律按错误呈现，绝不显示「已落表」。
-    if (result.complete === false) {
+    if (report) report(result);
+    else if (result.complete === false) {
       const blocked = (result.guarded || []).map((g) => g.reason).join("；");
       reviewNote(`只写入 ${result.written}/${result.requested} 条，未完成。${blocked}`, "err");
     } else if (typeof result.written === "number") {
@@ -1567,22 +1721,31 @@ async function runReviewAction(fn) {
     } else {
       reviewNote("已记录。", "ok");
     }
-    review.session = await reviewApi("session");
+    // Keep the revision from our own write, even if the user has continued typing.
+    if (result.log_revision) session.log_revision = result.log_revision;
+    if (edits !== review.edits) return;
+    const updated = await reviewApi("session");
+    if (!current() || edits !== review.edits) return;
+    review.session = updated;
     updateReviewCounters();
     await loadReviewQueue();
   } catch (err) {
-    reviewNote(err.message, "err");
+    if (!current()) return;
+    if (fail) fail(err);
+    else reviewNote(err.message, "err");
   } finally {
     review.busy = false;
   }
 }
 
 document.addEventListener("keydown", (event) => {
-  if (activeTab !== "review" || review.view !== "groups") return;
+  if (document.body.dataset.view !== "run" || activeTab !== "review" || review.view !== "groups") return;
   if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) return;
   const index = review.selected ?? 0;
-  if (event.key === "j") selectReviewRow(Math.min(index + 1, review.rows.length - 1));
-  else if (event.key === "k") selectReviewRow(Math.max(index - 1, 0));
+  if (event.key === "j" || event.key === "k") {
+    const next = index + (event.key === "j" ? 1 : -1);
+    document.querySelector(`#reviewQueue [data-idx="${next}"]`)?.click();
+  }
   else if (event.key === "s") $("groupSkip")?.click();
   else if (event.key === "d") $("groupDefer")?.click();
   else if (/^[1-9]$/.test(event.key)) document.querySelector(`[data-unify="${Number(event.key) - 1}"]`)?.click();
@@ -1651,7 +1814,7 @@ function renderHeader() {
   const releaseChip = p.release_variant
     ? ` · 发布 <span class="mono">${esc(p.release_variant)}/${esc(p.release_env || "—")}</span>`
     : "";
-  $("projectChip").innerHTML = `<b>${esc(p.name)}</b> ${esc(p.source_locale)} → ${esc(p.target_locale)}
+  $("projectChip").innerHTML = `<b data-i18n-raw>${esc(p.name)}</b> ${esc(p.source_locale)} → ${esc(p.target_locale)}
     · ${esc(p.workflow_mode)}${variantChip}${releaseChip}`;
   const tm = overview.tm;
   $("tmChip").className = "chip " + (tm?.available ? (tm.authoritative ? "warn" : "ok") : "");
@@ -1659,27 +1822,39 @@ function renderHeader() {
     ? (tm.authoritative ? "TM 已是权威源" : "TM 影子库（非权威）") : "TM 未创建";
 }
 
-async function refresh() {
+async function refresh(initial = null, includeDetail = true) {
+  const current = latestRequest("refresh");
   try {
-    overview = await api("/api/overview");
+    const [summary, runData, taskData] = await Promise.all([
+      initial || api("/api/overview"), api("/api/runs"), api("/api/tasks"),
+    ]);
+    if (!current()) return;
+    overview = summary;
     renderHeader(); renderTm();
-    runs = (await api("/api/runs")).runs;
-    tasks = (await api("/api/tasks")).tasks;
+    runs = runData.runs;
+    tasks = taskData.tasks;
     renderTaskStatus();
-    if (!selectedRun && runs.length) { await selectRun(runs[0].run_id); }
+    if (!selectedRun && runs.length) await selectRun(runs[0].run_id, false);
+    else if (selectedRun && !detail && !requests.has("run")) await selectRun(selectedRun, false);
     else {
       renderRuns();
-      if (selectedRun) {
-        detail = await api(`/api/runs/${encodeURIComponent(selectedRun)}`);
+      if (includeDetail && selectedRun && detail) {
+        const run = requests.get("run");
+        const result = await api(`/api/runs/${encodeURIComponent(selectedRun)}`);
+        if (!current() || run !== requests.get("run")) return;
+        detail = result;
         // 审查视图不随轮询重绘：里面有未提交的编辑与光标位置。
         if (TAB_REBUILD[activeTab] !== false) await renderTab();
         else updateReviewCounters();
       }
     }
+    if (!current()) return;
     renderPipeline();
     $("clock").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN");
   } catch (err) {
-    $("clock").textContent = "刷新失败：" + err.message;
+    if (current()) $("clock").textContent = "刷新失败：" + err.message;
+  } finally {
+    if (current()) requests.delete("refresh");
   }
 }
 
@@ -1695,11 +1870,13 @@ Promise.all([api("/api/task-profiles"), api("/api/overview")]).then(([profiles, 
   renderTaskProfiles(); bindTaskForm();
   if (!profiles.enabled) {
     $("saveProfile").disabled = true; $("preflightTask").disabled = true; $("launchTask").disabled = true;
-    $("taskStatus").textContent = "当前绑定地址不是回环地址，任务写接口已自动关闭；此面板仅展示运行状态。";
+    $("taskMessage").textContent = "当前绑定地址不是回环地址，任务写接口已自动关闭；此面板仅展示运行状态。";
   }
-  refresh();
+  refresh(initial);
 }).catch((err) => { $("clock").textContent = "初始化失败：" + err.message; });
-setInterval(() => { if ($("autoRefresh").checked) refresh(); }, 5000);
+setInterval(() => {
+  if (overview && $("autoRefresh").checked && !requests.has("refresh")) refresh();
+}, 5000);
 </script>
 </body>
 </html>

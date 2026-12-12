@@ -23,6 +23,7 @@ from localizer.config.models import (
     PublishSection,
     PublishTargetSection,
     SecuritySection,
+    _require_publish_fields,
 )
 from localizer.ports.publisher import Publisher, TargetResult
 
@@ -48,35 +49,13 @@ def publisher_from_config(
             target.destination, versioned_prefix=target.versioned_prefix
         )
     if target.type == "github_release":
-        missing = [
-            name
-            for name, value in (
-                ("repository", target.repository),
-                ("token_env", target.token_env),
-            )
-            if not value
-        ]
-        if missing:
-            raise ValueError(
-                "github_release publisher missing: " + ", ".join(missing)
-            )
+        _require_publish_fields("github_release", partial(getattr, target))
         client = UrllibGitHubReleaseClient(token_env=target.token_env)
         return GitHubReleasePublisher(
             client, repository=target.repository, tag=target.tag
         )
     if target.type == "alibaba_oss":
-        missing = [
-            name
-            for name, value in (
-                ("endpoint", target.endpoint),
-                ("bucket", target.bucket),
-                ("sts_token_url", target.sts_token_url),
-                ("sts_token_env", target.sts_token_env),
-            )
-            if not value
-        ]
-        if missing:
-            raise ValueError("alibaba_oss publisher missing: " + ", ".join(missing))
+        _require_publish_fields("alibaba_oss", partial(getattr, target))
         credentials = OSSSTSCredentialProvider(
             url=target.sts_token_url,
             token_env=target.sts_token_env,
@@ -88,19 +67,7 @@ def publisher_from_config(
             client, bucket=target.bucket, prefix=target.prefix,
             versioned_prefix=target.versioned_prefix,
         )
-    missing = [
-        name
-        for name, value in (
-            ("bucket", target.bucket),
-            ("access_key_env", target.access_key_env),
-            ("secret_key_env", target.secret_key_env),
-        )
-        if not value
-    ]
-    if not target.account_id and not target.endpoint_url:
-        missing.append("account_id or endpoint_url")
-    if missing:
-        raise ValueError("cloudflare_r2 publisher missing: " + ", ".join(missing))
+    _require_publish_fields("cloudflare_r2", partial(getattr, target))
     client = Boto3R2Client(
         account_id=target.account_id,
         access_key_env=target.access_key_env,
@@ -145,10 +112,7 @@ class PublishOrchestrator:
         # 先校验一次制品：mode==release、quality_gate_passed、SHA-256 与 Manifest 一致。
         # 任何目标都不该拿到没通过闸门的产物。
         bundle.verify()
-        results = []
-        for target in publish.targets:
-            results.append(self._publish_one(bundle, target))
-        return results
+        return [self._publish_one(bundle, target) for target in publish.targets]
 
     def _publish_one(
         self, bundle: ReleaseBundle, target: PublishTargetSection
@@ -167,12 +131,9 @@ class PublishOrchestrator:
             return TargetResult(
                 label, "failed", None, "internal", f"{type(exc).__name__}: {exc}", False
             )
-        except _RETRYABLE_ERRORS as exc:
-            return TargetResult(
-                label, "failed", None, type(exc).__name__, str(exc), True
-            )
         except Exception as exc:
             return TargetResult(
-                label, "failed", None, type(exc).__name__, str(exc), False
+                label, "failed", None, type(exc).__name__, str(exc),
+                retryable=isinstance(exc, _RETRYABLE_ERRORS),
             )
         return TargetResult(label, "succeeded", receipt)

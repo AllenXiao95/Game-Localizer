@@ -72,6 +72,9 @@ class GlossaryTerm:
                 if source_text == form:
                     spans.append((0, len(source_text), form))
             elif self.match_mode == "word":
+                # Avoid compiling thousands of different regexes for absent words.
+                if type(form) is str and type(source_text) is str and form not in source_text:
+                    continue
                 for match in re.finditer(
                     rf"(?<!\w){re.escape(form)}(?!\w)", source_text
                 ):
@@ -112,6 +115,52 @@ class GlossaryTerm:
     @property
     def human_reviewed(self) -> bool:
         return self.provenance == "human" and self.status == "reviewed"
+
+
+class _GlossaryIndex:
+    """Select candidates only. GlossaryTerm still decides scope, boundaries and QA."""
+
+    def __init__(self, terms: Tuple[GlossaryTerm, ...]) -> None:
+        self._terms = terms
+        self._grams: Dict[str, List[int]] = {}
+        self._widths = set()
+        if len(terms) < 8:
+            return
+        for index, term in enumerate(terms):
+            # Custom matchers and malformed inputs must retain their original
+            # behavior, including errors that are conditional on file scope.
+            if (
+                type(term) is not GlossaryTerm
+                or type(term.variants) is not tuple
+                or term.match_mode not in ("exact", "word", "substring")
+                or type(term.exclude_scope) is not tuple
+                or (term.scope is not None and not isinstance(term.scope, str))
+                or not all(isinstance(s, str) for s in term.exclude_scope)
+                or not all(type(s) is str for s in (term.source, *term.variants))
+            ):
+                self._grams.clear()
+                return
+            for form in (term.source, *term.variants):
+                if not form:
+                    continue
+                # Every match contains this literal fragment. Favor sparse
+                # buckets so thousands of terms can share the same prefix.
+                width = min(3, len(form))
+                grams = (form[i:i + width] for i in range(len(form) - width + 1))
+                key = min(grams, key=lambda s: len(self._grams.get(s, ())))
+                self._grams.setdefault(key, []).append(index)
+                self._widths.add(width)
+
+    def candidates(self, terms: Sequence[GlossaryTerm], text: str) -> Iterable[GlossaryTerm]:
+        if terms is not self._terms or not self._grams or type(text) is not str:
+            return terms
+        # Deduplicate repeated occurrences/variants by position, keeping
+        # distinct terms (including equal ones) in their original order.
+        hits = set()
+        for width in self._widths:
+            for i in range(len(text) - width + 1):
+                hits.update(self._grams.get(text[i:i + width], ()))
+        return (terms[i] for i in sorted(hits))
 
 
 class GlossaryRepository:

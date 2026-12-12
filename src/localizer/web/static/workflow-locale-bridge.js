@@ -10,7 +10,8 @@
 
   function syncScopeDescriptions() {
     document.querySelectorAll("[data-ux-scope]").forEach((node) => {
-      node.setAttribute("aria-description", localized(`影响对象：${node.dataset.uxScope}`));
+      const description = localized(`影响对象：${node.dataset.uxScope}`);
+      if (node.getAttribute("aria-description") !== description) node.setAttribute("aria-description", description);
     });
   }
 

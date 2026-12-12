@@ -8,7 +8,6 @@
     query: "",
     payload: null,
     rows: [],
-    selected: 0,
     coordinate: {
       query: "",
       status: "all",
@@ -55,11 +54,6 @@
     if (status === "mixed") return `<span class="chip warn">混合状态</span>`;
     return `<span class="chip">仅记录</span>`;
   }
-  function historyText(value, emptyLabel) {
-    return value === null || value === undefined
-      ? `<span class="muted">${esc(emptyLabel)}</span>`
-      : `<span class="visible-text">${visibleBreaks(String(value))}</span>`;
-  }
   function recoveryProofLabel(value) {
     if (value === "after_image") return "after-image";
     if (value === "before_image") return "before-image";
@@ -73,9 +67,6 @@
     if (!tmPanel || $("projectStateTabs")) return;
     const section = tmPanel.parentElement;
     if (!section) return;
-    section.id = "projectStateSection";
-    const heading = section.querySelector("h2");
-    if (heading) heading.textContent = "项目状态";
     const tabs = document.createElement("div");
     tabs.className = "tabs";
     tabs.id = "projectStateTabs";
@@ -97,6 +88,7 @@
     historyState.view = view === "history" ? "history" : "tm";
     const tmPanel = $("tmPanel"), historyPanel = $("projectHistoryPanel");
     if (!tmPanel || !historyPanel) return;
+    showView(historyState.view);
     tmPanel.hidden = historyState.view !== "tm";
     historyPanel.hidden = historyState.view !== "history";
     document.querySelectorAll("[data-project-state]").forEach((button) =>
@@ -131,11 +123,9 @@
     $("historyActionFilter").value = historyState.action;
     $("historyStatusFilter").value = historyState.status;
     $("historyQuery").value = historyState.query;
-    $("historySearch").addEventListener("click", () => loadProjectHistory(true));
-    $("historyRefresh").addEventListener("click", () => loadProjectHistory(true));
-    $("historyActionFilter").addEventListener("change", () => loadProjectHistory(true));
-    $("historyStatusFilter").addEventListener("change", () => loadProjectHistory(true));
-    $("historyRunFilter").addEventListener("change", () => loadProjectHistory(true));
+    for (const id of ["historySearch", "historyRefresh"]) $(id).addEventListener("click", () => loadProjectHistory(true));
+    for (const id of ["historyActionFilter", "historyStatusFilter", "historyRunFilter"])
+      $(id).addEventListener("change", () => loadProjectHistory(true));
     $("historyQuery").addEventListener("keydown", (event) => { if (event.key === "Enter") loadProjectHistory(true); });
   }
 
@@ -158,7 +148,9 @@
   async function loadProjectHistory(fromControls = false) {
     const queue = $("historyQueue");
     if (!queue) return;
+    const current = latestRequest("history", queue);
     if (fromControls) readHistoryFilters();
+    $("historySummary").textContent = "";
     queue.innerHTML = `<div class="empty">载入项目变更历史…</div>`;
     $("historyDetail").innerHTML = `<div class="empty">载入中…</div>`;
     const params = new URLSearchParams({ action: historyState.action, status: historyState.status, limit: "100", offset: "0" });
@@ -166,10 +158,9 @@
     if (historyState.query) params.set("q", historyState.query);
     try {
       const payload = await api(`/api/review/history?${params.toString()}`);
+      if (!current()) return;
       historyState.payload = payload;
       historyState.rows = payload.operations || [];
-      historyState.selected = 0;
-      historyState.coordinate.selectedIds.clear();
       updateRunFilter(payload.run_ids || []);
       $("historySummary").innerHTML = `<span class="chip">匹配操作 <b>${num(payload.total)}</b></span>
         <span class="chip">当前页 <b>${num(historyState.rows.length)}</b></span>
@@ -189,17 +180,14 @@
       if (historyState.rows.length) selectProjectHistory(0);
       else $("historyDetail").innerHTML = `<div class="empty">没有可展示的变更</div>`;
     } catch (err) {
+      if (!current()) return;
       queue.innerHTML = `<div class="empty">读取项目变更历史失败：${esc(err.message)}</div>`;
       $("historyDetail").innerHTML = `<div class="empty">请刷新后重试</div>`;
     }
   }
 
   function selectProjectHistory(index) {
-    historyState.selected = index;
-    historyState.coordinate.query = "";
-    historyState.coordinate.status = "all";
-    historyState.coordinate.recovery = "all";
-    historyState.coordinate.offset = 0;
+    Object.assign(historyState.coordinate, {query: "", status: "all", recovery: "all", offset: 0, payload: null});
     historyState.coordinate.selectedIds.clear();
     document.querySelectorAll("[data-history-index]").forEach((node) =>
       node.setAttribute("aria-selected", String(Number(node.dataset.historyIndex) === index)));
@@ -221,7 +209,7 @@
         <dt>状态</dt><dd>${statusChip(operation.status)}</dd>
         <dt>actor</dt><dd>${actor}</dd>
         <dt>理由</dt><dd>${esc(operation.reason || "—")}</dd>
-        <dt>写入译文</dt><dd>${historyText(operation.translation, "多译法 / 无译文")}</dd>
+        <dt>写入译文</dt><dd>${recoveryText(operation.translation, "多译法 / 无译文")}</dd>
         <dt>坐标</dt><dd>${num(operation.coordinate_count)} 条；请在下方按 coordinate 筛选定位</dd>
       </dl>
       <div class="rowflex" style="margin:10px 0"><button class="secondary" id="historyOnlyRun" type="button">仅看此 run</button></div>
@@ -310,9 +298,9 @@
           reason,
           expected_log_revision: historyState.coordinate.payload?.log_revision || historyState.payload?.log_revision,
         });
-        historyState.coordinate.selectedIds.clear();
-        await loadProjectHistory();
+        if (button.isConnected) await loadProjectHistory();
       } catch (err) {
+        if (!button.isConnected) return;
         button.disabled = false;
         window.alert(`撤销失败：${err.message}`);
       }
@@ -324,6 +312,7 @@
     const body = $("historyCoordRows");
     if (!body) return;
     body.innerHTML = `<tr><td colspan="7" class="empty">载入 coordinate…</td></tr>`;
+    const current = latestRequest("coordinates", body);
     const c = historyState.coordinate;
     const params = new URLSearchParams({
       run_id: operation.run_id,
@@ -337,6 +326,7 @@
     if (c.query) params.set("q", c.query);
     try {
       const payload = await api(`/api/review/history/coordinates?${params.toString()}`);
+      if (!current()) return;
       c.payload = payload;
       if (c.offset >= payload.total && c.offset > 0) {
         c.offset = Math.max(0, payload.total - (payload.total % c.limit || c.limit));
@@ -364,10 +354,10 @@
           ${historyState.coordinate.selectedIds.has(item.decision_id) ? "checked" : ""}></td>
         <td>${statusChip(item.status)}</td>
         <td class="mono">${esc(item.relative_path || "—")}<br>${esc(item.logical_key || item.stable_identity)}</td>
-        <td>${historyText(item.source_text, "无源文")}</td>
-        <td>${historyText(item.before_translation, "原无 TM 行")}</td>
-        <td>${historyText(item.after_translation, "无译文")}</td>
-        <td>${historyText(item.current_translation, "当前无 TM 行")}
+        <td>${recoveryText(item.source_text, "无源文")}</td>
+        <td>${recoveryText(item.before_translation, "原无 TM 行")}</td>
+        <td>${recoveryText(item.after_translation, "无译文")}</td>
+        <td>${recoveryText(item.current_translation, "当前无 TM 行")}
           <div class="muted">${esc(item.current_origin || "—")} · ${esc(item.current_review_state || "—")}</div>
           ${item.revertible ? `<span class="chip ok">可撤销 · ${esc(recoveryProofLabel(item.recovery_proof))}</span>` : '<span class="chip warn">不可撤销</span>'}
           ${item.conflict_reason ? `<div class="muted">${esc(item.conflict_reason)}</div>` : ""}</td>
@@ -382,6 +372,7 @@
       }));
       refreshCoordinateSelection();
     } catch (err) {
+      if (!current()) return;
       body.innerHTML = `<tr><td colspan="7" class="empty">读取 coordinate 失败：${esc(err.message)}</td></tr>`;
     }
   }
@@ -392,10 +383,7 @@
     if ($("historyApplyRevert")) $("historyApplyRevert").disabled = count === 0;
   }
 
-  const runScopedLoadReviewQueue = loadReviewQueue;
-  loadReviewQueue = async function loadReviewQueueWithProjectHistoryLink() {
-    const result = await runScopedLoadReviewQueue();
-    if (review.view !== "recovery") return result;
+  function attachLink() {
     const keys = $("reviewKeys");
     if (keys && !$("openProjectHistory")) {
       keys.insertAdjacentHTML("beforeend", `<br><button class="secondary" id="openProjectHistory" type="button" style="margin-top:8px">查看项目全部变更</button>`);
@@ -406,17 +394,14 @@
         $("projectStateSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
     }
-    return result;
-  };
+  }
 
-  const baseSwitchVariant = switchVariant;
-  switchVariant = async function switchVariantWithHistoryReset(...args) {
-    const result = await baseSwitchVariant(...args);
+  function reset() {
     historyState.payload = null; historyState.rows = []; historyState.runId = "";
     historyState.coordinate.payload = null; historyState.coordinate.selectedIds.clear();
-    if (historyState.view === "history") await loadProjectHistory();
-    return result;
-  };
+    if (historyState.view === "history") loadProjectHistory();
+  }
 
+  dashboard.history = { attachLink, reset };
   installProjectState();
 })();

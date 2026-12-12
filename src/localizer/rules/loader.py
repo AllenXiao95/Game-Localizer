@@ -89,19 +89,7 @@ def load_validation_rule(
     这是**兼容默认值**，不是设计意图（见 ValidationRule.__init__ 的注释）。
     """
     rules_path = Path(path).resolve()
-    try:
-        raw = yaml.safe_load(rules_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
-        raise RulesLoadError(f"cannot load rules {rules_path}: {exc}") from exc
-    if not isinstance(raw, Mapping) or raw.get("schema_version") != 1:
-        raise RulesLoadError(f"rules {rules_path} must use schema_version: 1")
-    # 未知顶层键报错而不是静默丢弃，避免作者误以为拼错的规则已经生效。
-    unknown = set(raw) - _TOP_LEVEL_SECTIONS
-    if unknown:
-        raise RulesLoadError(
-            f"unknown top-level rule sections: {', '.join(sorted(unknown))}"
-        )
-
+    raw = _read_raw(rules_path)
     section, language = _residue_section(raw, rules_path)
     label = "language.residue" if language is not None else "cyrillic"
     allowlist, mappings = _validate_types(section, label)

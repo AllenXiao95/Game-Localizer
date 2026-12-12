@@ -308,10 +308,18 @@ class CommitGateTests(_Case):
 
     def test_server_does_not_trust_the_client(self) -> None:
         """客户端说没问题不算数 —— 服务端自己重跑一遍判据。"""
-        import inspect
+        from unittest.mock import patch
 
-        source = inspect.getsource(ReviewService.commit)
-        self.assertIn("self.rechecker(run_id).check(edits)", source)
+        checker = self.service.rechecker(self.run_id())
+        edits = {self.project.identity("empty"): "非法\x00译文"}
+        with patch.object(self.service, "rechecker", return_value=checker) as factory:
+            with patch.object(checker, "check", wraps=checker.check) as check:
+                with self.assertRaisesRegex(ValueError, "invalid_control_character"):
+                    self.service.commit(self.run_id(), edits, reason="客户端声称已通过")
+        factory.assert_called_once_with(self.run_id())
+        check.assert_called_once_with(edits)
+        self.assertEqual({}, self._tm_rows(*edits))
+        self.assertEqual([], self.service._log().read_all())
 
     def test_unknown_identity_is_refused(self) -> None:
         with self.assertRaises(ValueError) as ctx:
