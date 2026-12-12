@@ -27,6 +27,10 @@ _REQUIRED_REVIEW_ASSETS = (
 )
 
 
+def _script(source: str) -> str:
+    return f"<script>\n{source}\n</script>"
+
+
 def _inject_required_review_assets(html: str) -> str:
     """Inject mandatory Review UI source files into the self-contained Dashboard."""
     if "</body>" not in html:
@@ -36,7 +40,7 @@ def _inject_required_review_assets(html: str) -> str:
         path = STATIC_ROOT / asset_name
         if not path.is_file():
             raise FileNotFoundError(f"{asset_name} is required by the Review UI")
-        blocks.append(f"\n<script>\n{path.read_text(encoding='utf-8')}\n</script>\n")
+        blocks.append(f"\n{_script(path.read_text(encoding='utf-8'))}\n")
     return html.replace("</body>", "".join(blocks) + "</body>", 1)
 
 
@@ -58,14 +62,14 @@ class _Handler(_impl._Handler):
             self._send(path.read_bytes(), content_type)
             return
         try:
-            rendered = self.render_index_html(path.read_text(encoding="utf-8"))
+            body = self.render_index_html(path.read_text(encoding="utf-8")).encode("utf-8")
         except (OSError, UnicodeError, ValueError) as exc:
             self._json(
                 {"error": "invalid_asset", "message": str(exc)},
                 status=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
             return
-        self._send(rendered.encode("utf-8"), content_type)
+        self._send(body, content_type)
 
     def _dispatch(self, route: str, params: dict) -> None:
         if route not in {"/api/review/history", "/api/review/history/coordinates"}:

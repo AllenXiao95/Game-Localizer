@@ -4,7 +4,9 @@
   const STORAGE_KEY = "localizer.dashboard.locale";
   const SUPPORTED = new Set(["zh-CN", "en-US"]);
   const textOriginal = new WeakMap();
-  const attrOriginal = new WeakMap();
+  const attributes = ["placeholder", "title", "aria-label"];
+  const attrOriginal = attributes.map(name => [name, new WeakMap()]);
+  const attrSelector = attributes.map(name => `[${name}]`).join(",");
 
   const PHRASES = [
     ["新建翻译任务", "New translation"],
@@ -18,7 +20,6 @@
     ["切换导航", "Toggle navigation"],
     ["项目状态", "Project status"],
     ["变更历史", "Change history"],
-    ["自动生成", "Generated automatically"],
     ["Localizer 观测面板", "Localizer Dashboard"],
     ["启动本地任务", "Start local task"],
     ["任务预设", "Task preset"],
@@ -195,7 +196,6 @@
     ["已定", "Committed"],
     ["草稿", "Draft"],
     ["待议", "Deferred"],
-    ["跳过", "Skipped"],
     ["没有术语违规", "No glossary violations"],
     ["这是唯一能解发布阻断的队列。", "This is the only queue that can clear the publish blocker."],
     ["人工定稿术语", "Human-reviewed term"],
@@ -276,7 +276,6 @@
     ["TM 已是权威源", "TM is authoritative"],
     ["TM 影子库（非权威）", "TM shadow store (non-authoritative)"],
     ["TM 未创建", "TM not created"],
-    ["发布", "Publish"],
     ["更新于", "Updated"],
     ["刷新失败", "Refresh failed"],
     ["初始化失败", "Initialization failed"],
@@ -288,8 +287,6 @@
     ["已切换到", "Switched to"],
     ["请重新分析待翻译内容。", "Analyze pending translations again."],
     ["发布任务正在执行", "Publish task is running"],
-    ["发布完成", "Publish complete"],
-    ["发布未完全成功", "Publish partially failed"],
     ["发布任务执行失败", "Publish task failed"],
     ["发布状态异常", "Unexpected publish state"],
     ["已产出正式制品与 Manifest", "Release artifact and Manifest created"],
@@ -310,7 +307,6 @@
     ["release 零容忍；preview 只记录不晋升", "Zero tolerance for release; preview records without promotion"],
     ["构建制品", "Build artifact"],
     ["回编译资源 + ZIP + Manifest", "Recompile resources + ZIP + Manifest"],
-    ["Local / GitHub Release / R2", "Local / GitHub Release / R2"],
     ["占位符集合与源文不一致", "Placeholder set differs from source"],
     ["译文与源文完全相同", "Translation is identical to source"],
     ["含 NUL 控制字符", "Contains NUL control character"],
@@ -320,6 +316,17 @@
     ["占位符 token 以变体形式残留在译文里", "Placeholder token remains in a variant form"],
     ["译文为空", "Translation is empty"]
   ].sort((a, b) => b[0].length - a[0].length);
+
+  // Index each phrase by a character no replacement can introduce. Keep the
+  // original rank for overlapping phrases and always try unindexable rules.
+  const output = new Set(PHRASES.map(([, en]) => en).join(""));
+  const byChar = new Map([["", []]]);
+  PHRASES.forEach(([zh], rank) => {
+    const keys = [...zh].filter(c => !output.has(c));
+    const key = keys.find(c => !byChar.has(c)) || keys[0] || "";
+    if (!byChar.has(key)) byChar.set(key, []);
+    byChar.get(key).push(rank);
+  });
 
   const PATTERNS = [
     [/第\s*([\d,.]+)–([\d,.]+)\s*条，共\s*([\d,.]+)\s*条/g, "Items $1–$2 of $3"],
@@ -337,9 +344,7 @@
   ];
 
   function normalizeLocale(value) {
-    const raw = String(value || "").toLowerCase();
-    if (raw.startsWith("zh")) return "zh-CN";
-    return "en-US";
+    return String(value || "").toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
   }
 
   function initialLocale() {
@@ -353,21 +358,25 @@
 
   let currentLocale = initialLocale();
 
-  function locale() {
-    return currentLocale;
-  }
-
   // The observer sees the same labels on every refresh. Bound both count and
   // text size so long sessions cannot retain entire logs or arbitrary resources.
   const translations = new Map();
   function translateText(source) {
     if (currentLocale !== "en-US" || !source || !source.trim()) return source;
     if (translations.has(source)) return translations.get(source);
+    const ranks = byChar.get("").slice();
+    for (const key of new Set(source)) {
+      if (byChar.has(key)) ranks.push(...byChar.get(key));
+    }
     let value = source;
-    for (const [zh, en] of PHRASES) {
+    for (const rank of ranks.sort((a, b) => a - b)) {
+      const [zh, en] = PHRASES[rank];
       if (value.includes(zh)) value = value.split(zh).join(en);
     }
-    for (const [pattern, replacement] of PATTERNS) value = value.replace(pattern, replacement);
+    // Every numeric/status rule requires at least one Chinese character.
+    if (/[\u4e00-\u9fff]/.test(value)) {
+      for (const [pattern, replacement] of PATTERNS) value = value.replace(pattern, replacement);
+    }
     if (source.length <= 256) {
       if (translations.size >= 512) translations.delete(translations.keys().next().value);
       translations.set(source, value);
@@ -375,51 +384,32 @@
     return value;
   }
 
-  function skipTextNode(node) {
-    const parent = node.parentElement;
-    if (!parent) return true;
-    return Boolean(parent.closest("#localeToggle,script,style,pre,code,textarea,.mono,[data-i18n-raw]"));
+  // Remember both versions on the node, so observer echoes and locale toggles
+  // need no catalog scan even after eviction from the shared translation cache.
+  function display(originals, node, current, refresh) {
+    let pair = originals.get(node);
+    if (!pair || (refresh && current !== pair[currentLocale])) {
+      pair = { "zh-CN": current };
+      originals.set(node, pair);
+    }
+    return pair[currentLocale] ??= translateText(pair["zh-CN"]);
   }
 
-  function desiredText(source) {
-    return currentLocale === "zh-CN" ? source : translateText(source);
-  }
-
-  function processTextNode(node, allowSourceRefresh) {
-    if (skipTextNode(node)) return;
+  function processTextNode(node, refresh) {
     const current = node.nodeValue || "";
-    if (!current.trim()) return;
-    let source = textOriginal.get(node);
-    if (source === undefined) {
-      source = current;
-      textOriginal.set(node, source);
-    } else if (allowSourceRefresh && current !== desiredText(source)) {
-      source = current;
-      textOriginal.set(node, source);
-    }
-    const desired = desiredText(source);
-    if (node.nodeValue !== desired) node.nodeValue = desired;
+    const parent = node.parentElement;
+    if (!current.trim() || !parent ||
+        parent.closest("#localeToggle,script,style,pre,code,textarea,.mono,[data-i18n-raw]")) return;
+    const desired = display(textOriginal, node, current, refresh);
+    if (current !== desired) node.nodeValue = desired;
   }
 
-  function processAttributes(element, allowSourceRefresh) {
+  function processAttributes(element, refresh) {
     if (!(element instanceof Element) || element.id === "localeToggle") return;
-    let saved = attrOriginal.get(element);
-    if (!saved) {
-      saved = new Map();
-      attrOriginal.set(element, saved);
-    }
-    for (const attr of ["placeholder", "title", "aria-label"]) {
-      if (!element.hasAttribute(attr)) continue;
-      const current = element.getAttribute(attr) || "";
-      let source = saved.get(attr);
-      if (source === undefined) {
-        source = current;
-        saved.set(attr, source);
-      } else if (allowSourceRefresh && current !== desiredText(source)) {
-        source = current;
-        saved.set(attr, source);
-      }
-      const desired = desiredText(source);
+    for (const [attr, originals] of attrOriginal) {
+      const current = element.getAttribute(attr);
+      if (current == null) continue;
+      const desired = display(originals, element, current, refresh);
       if (current !== desired) element.setAttribute(attr, desired);
     }
   }
@@ -435,11 +425,7 @@
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) processTextNode(node, allowSourceRefresh);
-    if (root.querySelectorAll) {
-      root.querySelectorAll("[placeholder],[title],[aria-label]").forEach((element) =>
-        processAttributes(element, allowSourceRefresh)
-      );
-    }
+    root.querySelectorAll?.(attrSelector).forEach(element => processAttributes(element, allowSourceRefresh));
   }
 
   function updateChrome() {
@@ -454,10 +440,14 @@
   }
 
   function setLocale(next) {
+    // Capture edits queued in this turn using the language they were made in.
+    processChanges(observer.takeRecords?.() || []);
     currentLocale = normalizeLocale(next);
     try { localStorage.setItem(STORAGE_KEY, currentLocale); } catch (_err) {}
     updateChrome();
     translateTree(document, false);
+    // A full pass already handled these writes. Listeners can still enqueue edits.
+    observer.takeRecords?.();
     document.dispatchEvent(new CustomEvent("localizer:locale-changed", { detail: { locale: currentLocale } }));
   }
 
@@ -475,12 +465,12 @@
     grow.insertAdjacentElement("afterend", button);
   }
 
-  window.LocalizerI18n = { locale, setLocale, translateText, translateTree };
+  window.LocalizerI18n = { locale: () => currentLocale, setLocale, translateText, translateTree };
   installToggle();
   updateChrome();
   translateTree(document, false);
 
-  const observer = new MutationObserver((mutations) => {
+  function processChanges(mutations) {
     for (const mutation of mutations) {
       if (mutation.type === "characterData") {
         processTextNode(mutation.target, true);
@@ -490,12 +480,13 @@
         mutation.addedNodes.forEach((node) => translateTree(node, true));
       }
     }
-  });
+  }
+  const observer = new MutationObserver(processChanges);
   observer.observe(document.body, {
     subtree: true,
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["placeholder", "title", "aria-label"]
+    attributeFilter: attributes
   });
 })();
