@@ -53,6 +53,17 @@ class WorkflowProperties(unittest.TestCase):
         validate = next(s for s in build["steps"] if "PUBLISH_REF" in s.get("env", {}))
         self.assertEqual(checkout["with"]["ref"], validate["env"]["PUBLISH_REF"])
 
+    def test_framework_and_matrix_constraints_resolve_together(self):
+        # Installing Pydantic 1 after Typer >=0.29 breaks every CLI command.
+        for name, workflow in workflows():
+            for job in workflow["jobs"].values():
+                for key in job.get("strategy", {}).get("matrix", {}):
+                    if key != "pydantic":
+                        continue
+                    commands = [line for step in job["steps"] for line in step.get("run", "").splitlines()]
+                    self.assertTrue(any("pip install -e ." in cmd and "matrix.pydantic" in cmd
+                                        for cmd in commands), name)
+
     def test_only_a_fully_validated_commit_can_release(self):
         # f3a2afb. Model GitHub's default success() condition for every outcome.
         spec = dict(workflows())["release-v0.1.0"]
