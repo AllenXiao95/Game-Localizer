@@ -8,6 +8,8 @@
 - Coordinates: #13 fixtures/checks, #15 schema validation
 - Contract version: `EvalCase schema_version = 1`
 
+For practical case-writing and provenance guidance, see the [authoring guide](i18n-eval-case-authoring.md).
+
 ## 1. Why this contract exists
 
 Issue #13 is intentionally contributor-sized and issue #15 will independently implement schema
