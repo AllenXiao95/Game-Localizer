@@ -6,7 +6,7 @@
 
 - Python 3.10 或更高版本
 - Git
-- 一个兼容 OpenAI Chat Completions 的翻译接口；只做配置校验和资源扫描时可以暂不准备 API 密钥
+- 机器翻译需要兼容 OpenAI Chat Completions 的接口。配置校验、资源扫描、TM 接入以及没有待译缺口的构建均可离线进行。
 
 文档命令默认从仓库根目录执行。Windows 示例使用 PowerShell；macOS/Linux 只需要替换虚拟环境的激活命令。
 
@@ -109,7 +109,9 @@ localizer scan projects/example/project.yaml
 
 ## 创建自己的项目
 
-复制整个示例目录，而不是只复制 YAML：
+已有游戏资源时，优先用 [接入新游戏与已有汉化](tm-onboarding.md) 中的 `localizer project-init` 创建独立项目，再用 `localizer tm-onboard` 核对翻译记忆库和待译缺口。
+
+如需沿用示例中的完整配置，可复制整个示例目录。
 
 ```powershell
 Copy-Item -Recurse projects\example projects\my-project

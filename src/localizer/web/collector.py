@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from localizer.application._run_views import _issue_context
+from localizer.config.editor import public_endpoint
 from localizer.config.models import ProjectConfig
 from localizer.infrastructure.atomic_io import AtomicIO
 
@@ -125,7 +126,10 @@ class RunRef:
 class DashboardCollector:
     """从 ProjectConfig 指向的目录里读取运行现场。"""
 
-    def __init__(self, config: ProjectConfig, config_path: Path, repo_root: Path) -> None:
+    def __init__(
+        self, config: ProjectConfig, config_path: Path, repo_root: Path, *, read_live_tm: bool = True
+    ) -> None:
+        self.read_live_tm = read_live_tm
         self.config = config
         self.config_path = Path(config_path).resolve()
         self.repo_root = Path(repo_root).resolve()
@@ -165,7 +169,8 @@ class DashboardCollector:
                 # 只显示环境变量名与该变量是否已设置，绝不读取或回显其值。
                 "type": self.config.provider.type,
                 "model": self.config.provider.model,
-                "base_url": self.config.provider.base_url,
+                "base_url": public_endpoint(self.config.provider.base_url),
+                "needs_setup": self.config.provider.needs_setup,
                 "api_key_env": self.config.provider.api_key_env,
                 "concurrency": self.config.provider.concurrency,
                 "max_output_tokens": self.config.provider.max_output_tokens,
@@ -212,8 +217,12 @@ class DashboardCollector:
         `paths.sources` 原样保留，所以这里仍然看得到兄弟变体。
         """
         active = self.config.active_variant
+        overrides = self.config.build.variant_overrides
         return [
-            {"name": name, "active": name == active, **self._path_status(path)}
+            {
+                "name": name, "active": name == active, **self._path_status(path),
+                "release_env": overrides[name].compatibility_env if name in overrides else None,
+            }
             for name, path in sorted(self.config.paths.variants.items())
         ]
 
@@ -270,6 +279,9 @@ class DashboardCollector:
         database = Path(self.config.tm.database)
         if not database.is_file():
             return _missing(f"SQLite TM 尚未创建：{database}")
+        if not self.read_live_tm:
+            # Even mode=ro may create -wal and -shm beside a quiescent WAL database.
+            return {"available": False, "live_stats_disabled": True, "reason": "桌面只读模式跳过实时 TM 统计。"}
         try:
             connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
         except sqlite3.Error as exc:
@@ -278,7 +290,9 @@ class DashboardCollector:
             connection.row_factory = sqlite3.Row
             metadata = {
                 row["key"]: row["value"]
-                for row in connection.execute("SELECT key, value FROM metadata")
+                for row in connection.execute(
+                    "SELECT key, value FROM metadata WHERE key IN ('authoritative', 'schema_version')"
+                )
             }
             total = connection.execute(
                 "SELECT COUNT(*) AS n FROM tm_entries"
@@ -411,6 +425,10 @@ class DashboardCollector:
         result = _object(payload.get("result")) or {}
         return {
             "kind": str(payload.get("kind") or "run"),
+            "project_id": payload.get("project_id"),
+            "release_variant": payload.get("release_variant"),
+            "release_env": payload.get("release_env"),
+            "created_at": payload.get("created_at"),
             "status": payload.get("status"),
             "version": payload.get("version"),
             "source_path": payload.get("source_path"),

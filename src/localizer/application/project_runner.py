@@ -246,6 +246,10 @@ def _read_parent(path: Path) -> str:
     return str(payload.get("parent_run_id") or "").strip()
 
 
+class ProviderSetupRequired(ValueError):
+    """Generated projects may run entirely from TM before configuring a provider."""
+
+
 class ProjectRunner:
     def __init__(
         self,
@@ -255,6 +259,7 @@ class ProjectRunner:
     ) -> None:
         self.config = config
         self._token_counter = None
+        self._provider_setup_required = provider is None and config.provider.needs_setup
         self.provider = provider or OpenAICompatibleProvider(
             OpenAICompatibleSettings(
                 base_url=config.provider.base_url,
@@ -270,6 +275,11 @@ class ProjectRunner:
     def prepare_translation_runtime(self):
         """Initialize local runtime dependencies before any worker claims a file."""
 
+        if self._provider_setup_required:
+            raise ProviderSetupRequired(
+                "仍有待译条目。可先接入已有汉化，或在「项目配置」中设置服务地址、模型和密钥环境变量名"
+                "（provider.base_url、provider.model、provider.api_key_env）。"
+            )
         if self._token_counter is None:
             counter = build_token_counter(
                 self.config.provider.tokenizer,
@@ -281,19 +291,28 @@ class ProjectRunner:
 
     def plan(self) -> TranslationPlan:
         """构建 WebUI 预检与正式执行共同使用的只读翻译计划。"""
-        validation_rule = self._rules()[0]
+        with SQLiteTranslationMemory(self.config.tm.database, read_only=True) as tm:
+            return self._plan_with_tm(tm, self._rules()[0])
+
+    def plan_for_review(self, tm: SQLiteTranslationMemory) -> Tuple[TranslationPlan, LocalBuildPipeline]:
+        """Plan and inspect candidate translations with the same rules and TM snapshot."""
+        if tm.path != self.config.tm.database.resolve():
+            raise ValueError("translation plan requires the configured project TM")
+        rule, terms = self._rules()
+        return self._plan_with_tm(tm, rule), LocalBuildPipeline(validation_rule=rule, glossary_terms=terms)
+
+    def _plan_with_tm(self, tm: SQLiteTranslationMemory, validation_rule: ValidationRule) -> TranslationPlan:
         resources = self._resources()
         if not resources:
             raise ValueError(
                 f"no supported resources matched source path: {self.config.paths.source}"
             )
-        with SQLiteTranslationMemory(self.config.tm.database, read_only=True) as tm:
-            return TranslationPlanner(
-                tm,
-                validation_rule=validation_rule,
-                global_exact_match=self.config.tm.global_exact_match,
-                filter_rules=load_filter_rules(self.config.rules.file),
-            ).build(resources, revision_materials=self._plan_revision_materials())
+        return TranslationPlanner(
+            tm,
+            validation_rule=validation_rule,
+            global_exact_match=self.config.tm.global_exact_match,
+            filter_rules=load_filter_rules(self.config.rules.file),
+        ).build(resources, revision_materials=self._plan_revision_materials())
 
     def _rules(self) -> Tuple[ValidationRule, Tuple[GlossaryTerm, ...]]:
         # Preflight must catch an invalid glossary even though it only uses the validation rule.

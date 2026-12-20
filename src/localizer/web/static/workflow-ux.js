@@ -29,6 +29,10 @@
   let reviewDirty = false;
   let pendingControl;
 
+  function desktopReadOnlyNotice() {
+    return typeof readOnlyTaskNotice === "string" ? readOnlyTaskNotice : "";
+  }
+
   function workflowRecommendation(snapshot) {
     if (!snapshot.hasRun) {
       if (snapshot.staleCount > 0) {
@@ -240,6 +244,10 @@
   function renderWorkflowContext(state = snapshot()) {
     const node = ensureContext();
     if (!node) return;
+    if (desktopReadOnlyNotice() && !state.hasRun) {
+      node.textContent = runs.length ? "左侧选择一次运行" : "工作区与输出目录下暂无运行记录";
+      return;
+    }
     const next = workflowRecommendation(state);
     const mode = detail?.task?.mode || (selectedRun ? "—" : $("taskMode")?.value || "—");
     const identity = state.hasRun
@@ -271,6 +279,10 @@
   function renderJourney(state) {
     const pipeline = $("pipeline");
     if (!pipeline) return;
+    if (desktopReadOnlyNotice() && !state.hasRun) {
+      pipeline.replaceChildren();
+      return;
+    }
     const steps = stepStates(state);
     pipeline.innerHTML = steps.map(([key, label, status], index) => {
       const badge = status === "done" ? "✓" : status === "running" ? "▶" : status === "blocked" ? "✕" : status === "not-applicable" ? "—" : "";
@@ -409,6 +421,14 @@
     }
     for (const [id, scope] of Object.entries(CONTROL_SCOPE)) describe($(id), scope);
     document.querySelectorAll("[data-unify]").forEach(button => describe(button, "当前同源多译组的全部 TM 坐标"));
+    const readOnlyNotice = desktopReadOnlyNotice();
+    if (readOnlyNotice) {
+      const title = localized(readOnlyNotice);
+      document.querySelectorAll(MUTATION_SELECTOR).forEach((button) => {
+        button.disabled = true;
+        if (button.title !== title) button.title = title;
+      });
+    }
   }
 
   function syncPrepareControls() {
@@ -428,11 +448,13 @@
       launch.insertAdjacentElement("afterend", hint);
     }
     if (launch && hint) {
+      const readOnlyNotice = desktopReadOnlyNotice();
       let reason = "";
-      if (!currentPreflight) reason = "启动条件：先运行预检。";
+      if (readOnlyNotice) reason = readOnlyNotice;
+      else if (!currentPreflight) reason = "启动条件：先运行预检。";
       else if (currentPreflight.stale_formal?.count) reason = "启动条件：先处理过期 formal 记录并重新预检。";
       else reason = "预检有效：启动会创建新的 run。";
-      hint.textContent = reason;
+      hint.textContent = readOnlyNotice ? "" : reason;
       launch.title = reason;
     }
     if (save) save.title = $("profileName")?.value.trim()
@@ -460,7 +482,7 @@
 
     const publish = $("publishRelease"), message = $("publishMessage");
     if (publish && !publish.dataset.receipt) publish.textContent = "发布到已配置目标";
-    if (publish?.disabled && !publish.dataset.receipt && !publish.dataset.uxBusy && message) {
+    if (!desktopReadOnlyNotice() && publish?.disabled && !publish.dataset.receipt && !publish.dataset.uxBusy && message) {
       const reason = detail?.artifact?.quality_gate_passed === false
         ? "QualityGate 未通过，不能发布。"
         : "正式制品不存在，不能发布。";

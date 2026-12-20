@@ -15,8 +15,12 @@ from . import server as _core
 _I18N_MARKER = "<!-- localizer-dashboard-i18n -->"
 _WORKFLOW_MARKER = "<!-- localizer-dashboard-workflow-ux -->"
 _ASSETS = {
-    _I18N_MARKER: ("i18n.js", "i18n-additions.json", "workflow-i18n.json", "workflow-publish-i18n.json"),
-    _WORKFLOW_MARKER: ("workflow-ux.js", "workflow-locale-bridge.js", "workflow-publish-ux.js"),
+    _I18N_MARKER: ("i18n.js", "i18n-additions.json", "workflow-i18n.json", "workflow-publish-i18n.json",
+                   "project-config-i18n.json"),
+    _WORKFLOW_MARKER: (
+        "workflow-ux.js", "workflow-locale-bridge.js", "workflow-publish-ux.js", "tm-onboarding.js",
+        "project-config.js",
+    ),
 }
 
 

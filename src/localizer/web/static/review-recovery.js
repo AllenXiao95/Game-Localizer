@@ -132,7 +132,8 @@
       </tbody></table></div>
       <div class="rowflex" style="margin-top:10px">
         <input id="recoveryReason" placeholder="撤销理由（必填）" style="flex:1 1 260px">
-        <button class="action" id="recoveryApply" ${safe ? "" : "disabled"}>撤销所选坐标</button>
+        <button class="action" id="recoveryApply" ${safe && !readOnlyTaskNotice ? "" : "disabled"}
+          ${readOnlyTaskNotice ? `title="${esc(readOnlyTaskNotice)}"` : ""}>撤销所选坐标</button>
       </div>
       <div class="note">批量撤销 fail-closed：提交时服务端会重新校验 freshness；只要所选中有一条后来又被人工/TM 修改过，整批返回 409，不会先撤一半。</div>`;
 

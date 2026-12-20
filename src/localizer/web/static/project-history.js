@@ -380,7 +380,11 @@
   function refreshCoordinateSelection() {
     const count = historyState.coordinate.selectedIds.size;
     if ($("historySelected")) $("historySelected").textContent = `累计已选 ${count} 条 / 最多 500`;
-    if ($("historyApplyRevert")) $("historyApplyRevert").disabled = count === 0;
+    const apply = $("historyApplyRevert");
+    if (apply) {
+      apply.disabled = Boolean(readOnlyTaskNotice) || count === 0;
+      if (readOnlyTaskNotice && !apply.title) apply.title = readOnlyTaskNotice;
+    }
   }
 
   function attachLink() {

@@ -231,6 +231,64 @@ def _seed_run(root: Path, run_id: str = "run-1") -> None:
     )
 
 
+class TaskVersionHistoryTests(unittest.TestCase):
+    def test_history_defaults_to_the_config_then_increments_the_latest_task(self):
+        from localizer.web.version_history import suggested_game_version
+
+        with tempfile.TemporaryDirectory() as temp:
+            config = _config(Path(temp))
+            history = [
+                {"run_id": "old", "updated_at": "2026-03-01T00:00:00Z",
+                 "task": {"version": "9.9", "created_at": "2026-01-01T10:00:00+08:00"}},
+                {"run_id": "latest", "task": {"version": "1.44.0.009",
+                                              "created_at": "2026-01-01T03:00:00Z"}},
+                {"run_id": "invalid", "task": {"version": "nightly",
+                                               "created_at": "2026-02-01T00:00:00Z"}},
+            ]
+            self.assertEqual(suggested_game_version(config, []), "1")
+            self.assertEqual(suggested_game_version(config, history), "1.44.0.010")
+            self.assertEqual(suggested_game_version(config, [
+                {"task": {"version": "9" * 64}}, {"task": {"version": "v2.0"}}
+            ]), "1")
+
+    def test_manifest_only_and_legacy_task_history_respect_environment(self):
+        from localizer.web.version_history import suggested_game_version
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = _config(root)
+            config.paths.sources = {"live": root / "live", "pts": root / "pts"}
+            config.build.variant = "ru"
+            live = config.for_variant("live")
+            # Public release variant "ru" and source variant "live" have different meanings.
+            manifest = {"project_id": "game", "release": {"variant": "ru", "version": "1.99"}}
+            history = [
+                {"artifact": {"metadata": manifest, "created_at": "2026-01-01T00:00:00Z"}},
+                {"task": {"variant": "pts", "version": "8.1"}, "updated_at": "2026-02-01"},
+                {"artifact": {"metadata": {"project_id": "other", "game_version": "7.7"}},
+                 "updated_at": "2026-03-01"},
+                {"artifact": {"metadata": {"release": {"variant": "pt", "version": "6.6"}}},
+                 "updated_at": "2026-04-01"},
+            ]
+            self.assertEqual(suggested_game_version(live, history), "1.100")
+            # Older snapshots inside the projected workspace may have no variant or timestamp.
+            history.append({"task": {"version": "build-019"}, "updated_at": "2026-05-01"})
+            self.assertEqual(suggested_game_version(live, history), "build-020")
+            config.paths.sources = {}
+            old = {"task": {"version": "3.5", "source_path": str(config.paths.source / "ui.po")}}
+            wrong = {"task": {"version": "5.9", "source_path": str(root / "pts" / "ui.po")},
+                     "updated_at": "2026-06-01"}
+            self.assertEqual(suggested_game_version(config, [old, wrong]), "3.6")
+            config.build.variant = None
+            self.assertEqual(suggested_game_version(config, [old, wrong]), "3.6")
+            config.build.compatibility_metadata.env = "RU"
+            records = [
+                {"task": {"version": "4.9", "release_env": "RU"}},
+                {"task": {"version": "8.9", "release_env": "PT"}, "updated_at": "2026-07-01"},
+            ]
+            self.assertEqual(suggested_game_version(config, records), "4.10")
+
+
 class CollectorTests(unittest.TestCase):
     def test_opens_on_a_machine_with_nothing_built_yet(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

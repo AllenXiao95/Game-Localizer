@@ -58,6 +58,13 @@
     const html = receiptPanel();
     if (html) button.closest(".rowflex")?.insertAdjacentHTML("afterend", html);
 
+    if (typeof readOnlyTaskNotice === "string" && readOnlyTaskNotice) {
+      button.disabled = true;
+      button.title = readOnlyTaskNotice;
+      message.className = "chip";
+      message.textContent = readOnlyTaskNotice;
+      return;
+    }
     const active = selectedPublishTask();
     const receipt = detail.publish;
     if (active || receipt?.available) button.dataset.receipt = "true";

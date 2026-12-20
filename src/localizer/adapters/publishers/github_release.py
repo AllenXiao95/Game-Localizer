@@ -4,6 +4,8 @@ from hashlib import sha256
 import json
 import mimetypes
 import os
+import ssl
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,6 +78,19 @@ class GitHubAPIError(RuntimeError):
     pass
 
 
+def _github_tls_context() -> Optional[ssl.SSLContext]:
+    # Keep an explicitly configured CA bundle or directory on the usual Python path.
+    if sys.platform != "win32" or os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return None
+    try:
+        import truststore
+    except ImportError:
+        return None  # The source CLI can run without the Windows desktop extras.
+    # The Windows chain engine can retrieve missing intermediates when validating
+    # GitHub's API, uploads and redirected asset downloads.
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
 class UrllibGitHubReleaseClient:
     """GitHub REST client; constructing it does not perform network I/O."""
 
@@ -97,6 +112,7 @@ class UrllibGitHubReleaseClient:
         self.upload_url = upload_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.release_repositories: Dict[str, str] = {}
+        self.tls_context = _github_tls_context()
 
     def ensure_release(
         self, repository: str, tag: str, *, name: str = "", body: str = ""
@@ -205,11 +221,18 @@ class UrllibGitHubReleaseClient:
             headers["Content-Type"] = content_type
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+            with urllib.request.urlopen(
+                request, timeout=self.timeout_seconds, context=self.tls_context
+            ) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return 404, exc.read()
             raise GitHubAPIError(f"GitHub HTTP {exc.code}: {url}") from exc
         except urllib.error.URLError as exc:
+            if isinstance(exc.reason, ssl.SSLCertVerificationError):
+                raise GitHubAPIError(
+                    "GitHub HTTPS certificate verification failed: "
+                    + (getattr(exc.reason, "verify_message", None) or str(exc.reason))
+                ) from exc
             raise GitHubAPIError(f"GitHub connection failed: {exc}") from exc

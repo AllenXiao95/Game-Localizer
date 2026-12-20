@@ -12,7 +12,9 @@ import typer
 from localizer.application._run_views import _bundle_paths, _issue_context, _run_counts
 from localizer.application.scan import ResourceScanner
 from localizer.application.local_build import BuildMode
-from localizer.application.project_runner import ProjectRunner
+from localizer.application.project_init import initialize_project
+from localizer.application.project_runner import ProjectRunner, ProviderSetupRequired
+from localizer.application.tm_onboarding import TMOnboarding
 from localizer.adapters.storage.glossary import GlossaryRepository
 from localizer.adapters.storage.sqlite_tm import (
     AuthoritySwitchRefused,
@@ -69,6 +71,42 @@ def _run_config(config: Path, variant: Optional[str], *run_ids: str, version=Non
         raise typer.BadParameter(str(exc)) from exc
 
 
+@app.command("project-init")
+def project_init(
+    directory: Path = typer.Argument(..., file_okay=False),
+    project_id: str = typer.Option(..., "--project-id"),
+    name: str = typer.Option("", "--name"),
+    source: Path = typer.Option(..., "--source", exists=True, file_okay=False),
+    adapter: List[str] = typer.Option(
+        ..., "--adapter", help="gettext / paratranz_json / paradox_yml，可多次指定。"
+    ),
+    source_locale: str = typer.Option("en-US", "--source-locale"),
+    target_locale: str = typer.Option("zh-Hans", "--target-locale"),
+    gettext_layout: Optional[str] = typer.Option(None, "--gettext-layout"),
+    json_key: Optional[str] = typer.Option(None, "--json-key"),
+    json_source: Optional[str] = typer.Option(None, "--json-source"),
+    json_translation: Optional[str] = typer.Option(None, "--json-translation"),
+    game_version: str = typer.Option("1.0.0", "--game-version"),
+) -> None:
+    """用现有游戏资源验证新项目，生成独立的 TM、工作区和输出路径。"""
+    try:
+        options = {}
+        if gettext_layout is not None:
+            options["gettext"] = {"layout": gettext_layout}
+        fields = {"key_field": json_key, "source_field": json_source, "translation_field": json_translation}
+        if any(value is not None for value in fields.values()):
+            options["paratranz_json"] = {key: value for key, value in fields.items() if value is not None}
+        result = initialize_project(
+            directory, project_id=project_id, name=name, source=source, adapters=adapter,
+            source_locale=source_locale, target_locale=target_locale,
+            adapter_options=options, game_version=game_version,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        typer.echo(f"cannot initialize project: {exc}", err=True)
+        raise typer.Exit(code=2)
+    _echo_json(result)
+
+
 @app.command("validate-config")
 def validate_config(config: Path = typer.Argument(..., exists=True, dir_okay=False)) -> None:
     try:
@@ -84,12 +122,7 @@ def scan(
     variant: Optional[str] = typer.Option(None, "--variant"),
 ) -> None:
     loaded = _run_config(config, variant)
-    adapter = loaded.resources.adapters[0]
-    result = ResourceScanner().scan(
-        loaded.paths.source,
-        includes=adapter.include,
-        excludes=adapter.exclude,
-    )
+    result = ResourceScanner().scan_configured(loaded.paths.source, loaded.resources.adapters)
     _echo_json(result.to_dict())
 
 
@@ -112,7 +145,10 @@ def build_project(
     ),
 ) -> None:
     loaded = _run_config(config, variant, run_id)
-    result = ProjectRunner(loaded).run(mode=mode, run_id=run_id)
+    try:
+        result = ProjectRunner(loaded).run(mode=mode, run_id=run_id)
+    except ProviderSetupRequired as exc:
+        raise typer.BadParameter(str(exc)) from exc
     build = result.build
     _echo_json({
         "mode": build.mode.value,
@@ -156,7 +192,7 @@ def rebuild_from_run(
         result = ProjectRunner(loaded).rebuild_from_run(
             parent_run_id, mode=mode, run_id=run_id
         )
-    except IncompatibleParentRun as exc:
+    except (IncompatibleParentRun, ProviderSetupRequired) as exc:
         raise typer.BadParameter(str(exc)) from exc
     _echo_json({
         "mode": result.build.mode.value,
@@ -211,6 +247,41 @@ def tm_sync_legacy(
             activate_write_guard=True,
         )
     _echo_json(report.__dict__)
+
+
+@app.command("tm-onboard")
+def tm_onboard(
+    config: Path = typer.Argument(..., exists=True, dir_okay=False),
+    variant: Optional[str] = typer.Option(None, "--variant"),
+    seed: Optional[List[Path]] = typer.Option(None, "--seed", exists=True, dir_okay=False),
+    template: Optional[Path] = typer.Option(None, "--template", dir_okay=False),
+    apply: bool = typer.Option(False, "--apply"),
+    fingerprint: str = typer.Option("", "--fingerprint"),
+    accepted_by: str = typer.Option("", "--accepted-by"),
+) -> None:
+    """按当前资源和 TM 预检存量汉化。人工复核后可凭预检指纹补入空缺坐标。"""
+    try:
+        service = TMOnboarding(_run_config(config, variant))
+        units = service.loader.load_many(seed) if seed else None
+        if apply:
+            if template:
+                raise ValueError("--template is only available during resource inspection")
+            result = service.apply(units, fingerprint=fingerprint, accepted_by=accepted_by)
+        else:
+            if fingerprint or accepted_by:
+                raise ValueError("--fingerprint and --accepted-by require --apply")
+            review = service.preview(units)
+            result = review.as_dict()
+            if template:
+                payload = review.template()
+                with template.open("x", encoding="utf-8") as handle:
+                    json.dump(payload, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+                result["template"] = str(template.resolve())
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+        typer.echo(f"refusing TM onboarding: {exc}", err=True)
+        raise typer.Exit(code=2)
+    _echo_json(result)
 
 
 @app.command("tm-bootstrap-resources")

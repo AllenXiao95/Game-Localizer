@@ -1,7 +1,7 @@
 """观测面板与受控本地任务启动器的 HTTP 服务。
 
 刻意只用标准库：面板不应该给这个项目引入 Web 框架依赖，也要能在没装可选依赖的
-机器上打开。默认只绑定 127.0.0.1。写接口仅用于保存无凭据任务预设、启动/增量重建既有
+机器上打开。默认只绑定 127.0.0.1。写接口仅用于保存项目配置和无凭据任务预设、启动/增量重建既有
 ProjectRunner，以及 QA 缺陷的单人定点修复；本模块仍不提供多人审核流程、stage 修改或
 凭据编辑能力。
 """
@@ -19,18 +19,23 @@ from typing import Dict, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from localizer.config import load_project_config
+from localizer.config.models import ProjectConfig
 
 from localizer.application.review_log import LogRevisionMismatch
 
 from .collector import DashboardCollector
+from .project_config import ConfigConflict, ProjectSettings, local_request
 from .review import ReviewConflict, ReviewService, ReviewUnavailable
 from .review_recovery import recovery_operations, safe_revert
 from .tasks import TaskProfileStore, TaskService
+from .version_history import suggested_game_version
 
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
 
 # 任务方法名和成功状态来自固定白名单，不能由请求指定方法名。
 _TASK_POSTS = {
+    "/api/tm/onboard/preview": ("preview_onboarding", HTTPStatus.OK),
+    "/api/tm/onboard/apply": ("apply_onboarding", HTTPStatus.OK),
     "/api/task-profiles": ("save_profile", HTTPStatus.CREATED),
     "/api/tasks/preflight": ("preflight", HTTPStatus.OK),
     "/api/tasks/confirm-stale": ("confirm_stale", HTTPStatus.OK),
@@ -38,7 +43,9 @@ _TASK_POSTS = {
     "/api/tasks/rebuild": ("submit_rebuild", HTTPStatus.ACCEPTED),
     "/api/tasks/publish": ("submit_publish", HTTPStatus.ACCEPTED),
 }
+_CONFIG_POSTS = {"/api/config/validate", "/api/config/save", "/api/config/tokenizer/download"}
 _POST_ROUTES = {
+    *_CONFIG_POSTS,
     *_TASK_POSTS,
     "/api/review/recheck",
     "/api/review/decisions",
@@ -51,6 +58,8 @@ _POST_ROUTES = {
 
 # 审查提交一次最多 100 条编辑，每条译文可以很长；默认 64 KB 装不下。
 _BODY_LIMITS = {
+    "/api/tm/onboard/preview": 8 << 20,
+    "/api/tm/onboard/apply": 8 << 20,
     "/api/review/commit": 1 << 20,
     "/api/review/decisions": 1 << 20,
     "/api/review/recheck": 1 << 20,
@@ -71,6 +80,7 @@ _DRAIN_MARGIN = 1 << 16
 class _Handler(BaseHTTPRequestHandler):
     server_version = "localizer-dashboard"
     protocol_version = "HTTP/1.1"
+    read_only_reason: Optional[str] = None
 
     def __init__(
         self,
@@ -121,6 +131,8 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         if self.headers.get("X-Localizer-Action") != "1":
+            self._drain_bounded(65536)
+            self.close_connection = True
             self._json({"error": "action_header_required"}, status=HTTPStatus.FORBIDDEN)
             return
         try:
@@ -133,7 +145,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("request body must be a JSON object")
             self._activate_variant(payload.get("variant"))
-            if route in _TASK_POSTS:
+            if route in _CONFIG_POSTS:
+                self._project_config(route, payload)
+            elif route in _TASK_POSTS:
                 method, status = _TASK_POSTS[route]
                 result = getattr(self.tasks, method)(payload)
                 if method == "confirm_stale" and result.get("task") is not None:
@@ -167,6 +181,33 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._error(exc, HTTPStatus.INTERNAL_SERVER_ERROR)
 
+    def _project_config(self, route: str, payload: Optional[dict] = None, *, query=None) -> None:
+        if not self.tasks or not local_request(self):
+            self._json({"error": "local_configuration_only"}, status=HTTPStatus.FORBIDDEN)
+            return
+        settings = self.server.project_settings
+        variant = self.collector.config.active_variant
+        try:
+            if route == "/api/config/tokenizer":
+                result = settings.check_tokenizer(variant, self._single(query, "model"),
+                                                  self._single(query, "revision"))
+            elif route == "/api/config/tokenizer/download":
+                result = settings.download_tokenizer(variant, payload)
+            elif payload is None:
+                result = settings.read(variant)
+            else:
+                result = settings.update(variant, payload, save=route == "/api/config/save")
+        except ConfigConflict as exc:
+            self._error(exc, HTTPStatus.CONFLICT)
+        except ValueError as exc:
+            self._error(exc, HTTPStatus.BAD_REQUEST)
+        except Exception:
+            # Never echo a parser traceback, configuration contents or credentials.
+            self._json({"error": "config_unavailable", "message": "配置不可用，请检查项目文件。"},
+                       status=HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self._json(result)
+
     def _drain_bounded(self, limit: int) -> None:
         """读走并丢弃至多 `limit + _DRAIN_MARGIN` 字节。"""
         try:
@@ -183,7 +224,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _method_not_allowed(self) -> None:
         self._json(
             {"error": "method_not_allowed",
-             "message": "仅任务预设保存、本地任务启动与 QA 缺陷定点修复支持 POST；"
+             "message": "仅项目配置、任务预设保存、本地任务启动与 QA 缺陷定点修复支持 POST；"
                         "批量人工翻译与校对仍在 ParaTranz 完成"},
             status=HTTPStatus.METHOD_NOT_ALLOWED,
         )
@@ -304,13 +345,22 @@ class _Handler(BaseHTTPRequestHandler):
             self._static("index.html", "text/html; charset=utf-8")
         elif route == "/api/overview":
             self._json(self.collector.overview())
+        elif route in ("/api/config", "/api/config/tokenizer"):
+            self._project_config(route, query=params)
         elif route == "/api/runs":
-            self._json({"runs": self.collector.list_runs()})
-        elif route == "/api/task-profiles":
+            runs = self.collector.list_runs()
             self._json({
+                "runs": runs,
+                "suggested_version": suggested_game_version(self.collector.config, runs),
+            })
+        elif route == "/api/task-profiles":
+            profiles = {
                 "enabled": self.tasks is not None,
                 "profiles": self.tasks.list_profiles() if self.tasks else [],
-            })
+            }
+            if self.read_only_reason:
+                profiles["read_only_reason"] = self.read_only_reason
+            self._json(profiles)
         elif route == "/api/tasks":
             self._json({
                 "enabled": self.tasks is not None,
@@ -442,19 +492,26 @@ class DashboardServer:
     def _review_options(self) -> dict:
         return {}
 
-    def __init__(self, collector: DashboardCollector, host: str = "127.0.0.1",
-                 port: int = 8765, enable_tasks: Optional[bool] = None) -> None:
-        self.collector = collector
+    def __init__(
+        self,
+        collector: DashboardCollector,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        enable_tasks: Optional[bool] = None,
+        *,
+        base_config: Optional[ProjectConfig] = None,
+    ) -> None:
         if enable_tasks is None:
             try:
                 loopback = ipaddress.ip_address(host).is_loopback
             except ValueError:
                 loopback = host.lower() == "localhost"
             enable_tasks = loopback
-        self.collectors, base_workspace = self._variant_scopes(collector)
+        self.collectors, base_workspace = self._variant_scopes(collector, base_config)
         self.default_variant = collector.config.active_variant
         if not self.collectors.get(self.default_variant):
             self.default_variant = ""
+        self.collector = self.collectors[self.default_variant]
 
         # 不同资源变体共享同一 SQLite TM，因此所有 variant 必须进入同一个
         # 单 worker 队列；否则 RU/PT 页面各自排队仍可能同时写 TM。
@@ -511,6 +568,9 @@ class DashboardServer:
                 f"Windows 可用 `netsh interface ipv4 show excludedportrange protocol=tcp` "
                 f"查看被保留的区间。"
             ) from exc
+        self._httpd.project_settings = ProjectSettings(
+            self.collectors, self.task_services, self.reviews, self._tm_maintenance_lock, self._tasks_busy,
+        )
         self._thread: Optional[threading.Thread] = None
 
     def _tasks_busy(self) -> bool:
@@ -521,14 +581,22 @@ class DashboardServer:
         return any(service._local_busy() for service in self.task_services.values())
 
     @staticmethod
-    def _variant_scopes(collector: DashboardCollector) -> tuple[dict[str, DashboardCollector], Path]:
+    def _variant_scopes(
+        collector: DashboardCollector,
+        base_config: Optional[ProjectConfig] = None,
+    ) -> tuple[dict[str, DashboardCollector], Path]:
         variants = collector.config.paths.variants
         if not variants:
             return {"": collector}, Path(collector.config.paths.workspace)
         # 各变体和共享预设来自同一份未投影配置，避免重复追加 /live/pts。
-        base = load_project_config(collector.config_path)
+        base = base_config if base_config is not None else load_project_config(collector.config_path)
         collectors = {
-            name: DashboardCollector(base.for_variant(name), collector.config_path, collector.repo_root)
+            name: DashboardCollector(
+                base.for_variant(name),
+                collector.config_path,
+                collector.repo_root,
+                read_live_tm=collector.read_live_tm,
+            )
             for name in sorted(variants)
         }
         return collectors, Path(base.paths.workspace)

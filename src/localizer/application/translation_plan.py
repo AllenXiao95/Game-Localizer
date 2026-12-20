@@ -119,6 +119,7 @@ class TranslationPlanner:
         filtered: Dict[str, str] = {}
         pending = []
         files = []
+        seen = set()
         total_scopes: Counter[str] = Counter()
 
         for resource in resources:
@@ -131,6 +132,12 @@ class TranslationPlanner:
                 # 命中也不是待译，渲染时原样保留源文件里的内容。
                 rule = self.filter_rules.match(unit)
                 identity = unit.stable_identity
+                if identity in seen:
+                    raise ValueError(
+                        f"duplicate resource coordinate: {unit.adapter_id} "
+                        f"{unit.relative_path} / {unit.logical_key}"
+                    )
+                seen.add(identity)
                 if rule is not None:
                     filtered[identity] = rule.id
                     file_filtered += 1

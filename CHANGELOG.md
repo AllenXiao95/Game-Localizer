@@ -4,9 +4,19 @@ All notable user-facing changes to Game Localizer will be documented in this fil
 
 The project follows semantic-version-style release numbering. Pre-1.0 interfaces may still evolve as the framework is generalized across more games and localization workflows.
 
-## [Unreleased]
+## [0.2.0] - Unreleased
 
-No entries yet.
+### Added
+
+- Create an isolated game project with `localizer project-init` or the Windows desktop wizard. Use Gettext PO/MO, ParaTranz JSON or Paradox YAML, including mixed-format projects.
+- Preview existing translations against the current translation plan with `localizer tm-onboard` or **Translation memory** in the dashboard. Import reviewed translations from resources or Seed files with a backup, a review receipt and a check for changes since preview.
+- Open a project folder in the Windows x64 Tauri client. The bundled Python service runs the same dashboard, translation planner, checks and builds as the Web app.
+- Edit project settings in Web and Tauri. Preview the effect on TM hits and pending entries, then save with a backup of `project.yaml`.
+- Check the selected tokenizer locally and download missing files on demand. The app reloads the selected revision and tests encoding before reporting success.
+
+### Changed
+
+- Projects fully covered by existing translations can build without model credentials or a tokenizer cache. Only pending entries need model setup.
 
 ## [0.1.0] - 2026-08-24
 

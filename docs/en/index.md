@@ -28,6 +28,7 @@ Game Localizer is a traceable and auditable localization pipeline for game text.
 | What does a YAML field mean? | [Project configuration](project-configuration.md) |
 | How do Adapter, TranslationUnit, TM, and original resources relate? | [Core Architecture and Adapter Contract](core-architecture.md) |
 | What if translated resources exist but no TM does? | [Build TM from existing resources](tm-bootstrap.md) |
+| How do I add a partially translated game? | [Add a game and import existing translations](tm-onboarding.md) |
 | How do I initialize, migrate, or verify a SQLite TM? | [TM and SQLite](translation-memory.md) |
 
 ## 中文

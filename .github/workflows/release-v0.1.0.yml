@@ -3,11 +3,9 @@ name: release-v0.1.0
 on:
   push:
     branches: [master]
+    # This workflow validates exactly 0.1.0. Later version bumps must not run it.
     paths:
-      - ".github/workflows/release-v0.1.0.yml"
       - ".github/release-notes/v0.1.0.md"
-      - "CHANGELOG.md"
-      - "pyproject.toml"
   workflow_dispatch:
 
 permissions:

@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -574,6 +577,26 @@ class ResumeGateTests(_Case):
             encoding="utf-8",
         )
         self.assertEqual("ghost", self._validate(service, run_path))
+
+    @unittest.skipUnless(os.name == "nt", "Windows process ownership check")
+    def test_checking_another_windows_owner_keeps_it_alive(self) -> None:
+        # Run a private child with a pipe, so this check never targets an
+        # unrelated task even if the implementation regresses.
+        with subprocess.Popen(
+            [sys.executable, "-c", "input()"], stdin=subprocess.PIPE
+        ) as process:
+            try:
+                service = self.service()
+                owner = {"pid": process.pid, "host": socket.gethostname()}
+                self.assertTrue(service._owner_is_alive(owner))
+                self.assertIsNone(process.poll())
+                process.stdin.write(b"stop\n")
+                process.stdin.flush()
+                self.assertEqual(process.wait(timeout=5), 0)
+                self.assertFalse(service._owner_is_alive(owner))
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
     def test_an_unreadable_lock_is_treated_as_alive(self) -> None:
         """读不了的锁按「还活着」处理 —— 宁可多拒绝一次恢复。"""
