@@ -151,8 +151,9 @@ class ProjectConfigurationTests(unittest.TestCase):
         self.assertEqual({}, server.task_services["test"]._preflights)
         self.assertEqual("staging", server.task_services["test"].config.build.variant)
         self.assertEqual("2.0.0", server.collector.config.project.game_version)
-        self.assertEqual(self.source, server.task_services["live"].config.paths.source)
-        self.assertEqual(self.root / "update", server.task_services["test"].config.paths.source)
+        # Windows TEMP may point to an 8.3 alias. The loader returns resolved paths.
+        self.assertEqual(self.source.resolve(), server.task_services["live"].config.paths.source)
+        self.assertEqual((self.root / "update").resolve(), server.task_services["test"].config.paths.source)
         self.assertEqual({"live": "../live", "test": "../update"}, yaml.safe_load(self.path.read_bytes())["paths"]["sources"])
         self.assertEqual(original, tm.read_bytes())
         self.assertEqual(2, server.task_services["test"].preview_onboarding({"variant": "test"})["plan"]["tm_hits"])

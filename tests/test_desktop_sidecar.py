@@ -151,7 +151,7 @@ class DesktopSidecarTests(unittest.TestCase):
                 code = main(["desktop-server", "--managed", "--project-root", str(root), "--config", str(self.config)])
                 if success:
                     self.assertEqual(code, 0)
-                    self.assertEqual(json.loads(out.getvalue())["config_path"], str(self.config))
+                    self.assertEqual(json.loads(out.getvalue())["config_path"], str(self.config.resolve()))
                 else:
                     self.assertEqual(code, 2)
                     self.assertEqual(out.getvalue(), "")
