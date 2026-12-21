@@ -4,7 +4,7 @@ All notable user-facing changes to Game Localizer will be documented in this fil
 
 The project follows semantic-version-style release numbering. Pre-1.0 interfaces may still evolve as the framework is generalized across more games and localization workflows.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-21
 
 ### Added
 

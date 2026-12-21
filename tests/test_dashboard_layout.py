@@ -187,7 +187,7 @@ class BoundaryTextIsConsistentTests(unittest.TestCase):
         "src/localizer/cli/main.py",
         "src/localizer/web/static/index.html",
         "README.md",
-        "README.en.md",
+        "README.zh-CN.md",
     )
 
     def test_no_file_still_claims_the_old_boundary(self) -> None:
@@ -201,8 +201,8 @@ class BoundaryTextIsConsistentTests(unittest.TestCase):
     def test_readmes_describe_the_single_user_boundary(self) -> None:
         root = INDEX.parents[4]
         expected = {
-            "README.md": "单人定点修订",
-            "README.en.md": "targeted single-user revision",
+            "README.md": "targeted single-user revision",
+            "README.zh-CN.md": "单人定点修订",
         }
         for name, phrase in expected.items():
             with self.subTest(file=name):
