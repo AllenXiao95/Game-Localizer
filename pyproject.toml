@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "game-localizer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Game localization preprocessing, translation, QA, and publishing framework"
 readme = "README.en.md"
 license = { file = "LICENSE" }
@@ -35,11 +35,13 @@ Changelog = "https://github.com/AllenXiao95/Game-Localizer/blob/master/CHANGELOG
 
 [project.scripts]
 localizer = "localizer.cli.main:main"
+localizer-sidecar = "localizer.desktop_sidecar:main"
 
 [project.optional-dependencies]
 publish-r2 = ["boto3>=1.26"]
 publish-oss = ["oss2>=2.18"]
 publish-all = ["boto3>=1.26", "oss2>=2.18"]
+desktop-windows = ["truststore>=0.10.4; sys_platform == 'win32'"]
 artifact-aes = ["pyzipper>=0.3.6"]
 tokenizer-huggingface = ["transformers>=4", "huggingface-hub>=0.23"]
 docs = ["mkdocs-material>=9.6,<10"]

@@ -55,6 +55,15 @@ def validate_env_var_reference(value: str, field: str) -> str:
     return candidate
 
 
+def validate_game_version(value: str) -> str:
+    candidate = str(value or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", candidate):
+        raise ValueError("project.game_version must be 1-64 path-safe characters")
+    if re.match(r"^[vV]\d", candidate):
+        raise ValueError("project.game_version must not start with 'v'; release naming adds it")
+    return candidate
+
+
 class ProjectSection(StrictModel):
     id: str
     name: str
@@ -62,16 +71,7 @@ class ProjectSection(StrictModel):
 
     @validator("game_version")
     def game_version_must_not_repeat_release_prefix(cls, value: str) -> str:
-        candidate = str(value or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", candidate):
-            raise ValueError(
-                "project.game_version must be 1-64 path-safe characters"
-            )
-        if re.match(r"^[vV]\d", candidate):
-            raise ValueError(
-                "project.game_version must not start with 'v'; release naming adds it"
-            )
-        return candidate
+        return validate_game_version(value)
 
 
 class PathsSection(StrictModel):
@@ -259,6 +259,10 @@ class TokenizerSection(StrictModel):
         return value.strip() or None
 
 
+UNCONFIGURED_PROVIDER_URL = "https://configure-provider.invalid/v1"
+UNCONFIGURED_PROVIDER_MODEL = "configure-before-translation"
+
+
 class ProviderSection(StrictModel):
     type: Literal["openai_compatible"] = "openai_compatible"
     base_url: str
@@ -273,6 +277,11 @@ class ProviderSection(StrictModel):
     max_output_tokens: int = 4096
     tokenizer: Optional[TokenizerSection] = None
     custom_parameters: Dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def needs_setup(self) -> bool:
+        return (self.model == UNCONFIGURED_PROVIDER_MODEL
+                or self.base_url.rstrip("/") == UNCONFIGURED_PROVIDER_URL)
 
     @validator("api_key_env")
     def key_must_be_reference(cls, value: str) -> str:

@@ -87,6 +87,7 @@ def _quote(value: str) -> str:
 @register_adapter
 class ParadoxYmlAdapter:
     adapter_id = "paradox_yml"
+    default_include = ("**/*.yml", "**/*.yaml")
     options_model = ParadoxYmlOptions
 
     def __init__(
@@ -222,12 +223,18 @@ class ParadoxYmlAdapter:
         target = self._target_path_for(source)
         if target is None or not target.is_file() or target == source:
             return {}
-        _language, entries = self._parse(target)
-        return {
-            entry["key"]: entry["value"]
-            for entry in entries
-            if "error" not in entry and entry["value"].strip()
-        }
+        language, entries = self._parse(target)
+        if language != self._folder_names()[1]:
+            raise ValueError(f"unexpected target language in {target.name}")
+        values = {}
+        for entry in entries:
+            if "error" in entry:
+                continue
+            key = entry["key"]
+            if key in values:
+                raise ValueError(f"duplicate key {key!r} in {target.name} (line {entry['line']})")
+            values[key] = entry["value"]
+        return {key: value for key, value in values.items() if value.strip()}
 
     # --------------------------------------------------------------- destination
 

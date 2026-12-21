@@ -14,6 +14,7 @@ from localizer.ports.resource import RenderResult, ResourceDescriptor, Validatio
 @register_adapter
 class ParaTranzJsonAdapter:
     adapter_id = "paratranz_json"
+    default_include = ("**/*.json",)
     options_model = ParaTranzJsonOptions
 
     def __init__(
@@ -89,6 +90,8 @@ class ParaTranzJsonAdapter:
                         "index": index,
                         "stage": item.get(stage_field, 0),
                         "paratranz_id": item.get(id_field),
+                        **({"seed_protection": "paratranz_stage_" + str(item[stage_field])}
+                           if item.get(stage_field) in {-1, 2, 9} else {}),
                     },
                 )
             )
@@ -126,6 +129,14 @@ class ParaTranzJsonAdapter:
                 raise ValueError(
                     f"ParaTranz item {index} requires fields {required}"
                 )
+            key, source = (item[name] for name in required)
+            if type(key) not in (int, str) or not str(key).strip():
+                raise ValueError(f"ParaTranz item {index} requires a stable string or integer key")
+            if not isinstance(source, str):
+                raise ValueError(f"ParaTranz item {index} requires string source text")
+            translation = item.get(self.options["translation_field"])
+            if translation is not None and not isinstance(translation, str):
+                raise ValueError(f"ParaTranz item {index} translation must be a string or null")
             stage = item.get(self.options["stage_field"], 0)
             if stage not in {0, 1, 2, 3, 5, 9, -1}:
                 raise ValueError(f"ParaTranz item {index} has unsupported stage {stage}")

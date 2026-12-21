@@ -141,6 +141,91 @@
   .qitem.done[aria-selected=true] { background:color-mix(in srgb,var(--ok) 18%,var(--panel)); }
   .qitem .src { font-size:12px; }
   .qitem .var { margin-top:4px; font-size:13px; }
+  #configLink[hidden], #configPrompt[hidden], #configPanel [hidden], #configPanel[hidden],
+  body[data-view="config"] :is(#about,#taskStatus) { display:none; }
+  #configPrompt { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 18px; }
+  #configPrompt button { color:var(--accent); flex:none; }
+  #configPanel .intro { flex-wrap:wrap; }
+  #configPanel h2 { font:600 21px/1.4 var(--serif); margin:0; }
+  #configPanel .sheet { padding-block:14px 22px; }
+  #configPanel fieldset { margin:0; padding:0; border:none; }
+  #configPanel fieldset:disabled { opacity:.75; }
+  #configPanel .tabs button { padding-inline:10px; }
+  #configPanel .tabs button[aria-pressed=true] { border-color:transparent transparent var(--accent); color:var(--fg); font-weight:600; }
+  #configPanel .config-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(192px,28%); gap:32px; }
+  #configPanel .config-context { background:var(--bg); border-radius:12px; padding:18px; align-self:start; }
+  #configPanel .config-context h3 { margin:0 0 12px; font-size:14px; }
+  #configPanel dl, #configPanel dd { margin:0; }
+  #configPanel dt { color:var(--muted); margin:12px 0 3px; font-size:12px; }
+  #configPanel dd { font-size:13px; overflow-wrap:anywhere; }
+  #configPanel .config-help { margin:6px 0 18px; color:var(--muted); font-size:13px; }
+  #configPanel .taskgrid { gap:14px 18px; }
+  #configTokenizerGroup { border-top:1px solid var(--border); margin-top:20px; padding-top:18px; }
+  #configTokenizerGroup .taskgrid { margin-bottom:10px; }
+  #configTokenizerGroup .config-help { margin:5px 0 12px; }
+  #configTokenizerGroup .probe { display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:13px; }
+  #configTokenizerStatus { flex:1; min-width:140px; }
+  #configTokenizerStatus.ok { color:var(--ok); }
+  #configTokenizerStatus.err { color:var(--err); }
+  #configTokenizerRetry { color:var(--accent); font-weight:550; }
+  #configTokenizerDownload { padding:8px 13px; }
+  #configTokenizerGroup #configTokenizerHint { margin:8px 0 0; }
+  #configTokenizerSource { margin-top:6px; overflow-wrap:anywhere; font-size:12px; }
+  #configPanel .taskgrid label { gap:6px; }
+  #configPanel [data-edited] { border-color:var(--accent); }
+  #configPanel details { margin-top:16px; }
+  #configPanel summary { font-weight:550; }
+  #configPanel details .taskgrid { margin-top:14px; }
+  #configPanel .actions { gap:10px; margin-top:22px; }
+  #configDirty { margin-right:auto; font-size:13px; }
+  #configPreview { margin-top:22px; padding-top:20px; border-top:1px solid var(--border); }
+  #configDelta > div { display:grid; grid-template-columns:1fr 1fr auto 1fr; gap:12px; align-items:center; padding:9px 0; border-bottom:1px solid var(--border); font-size:13px; }
+  #configDelta s { color:var(--muted); }
+  #configDelta strong { color:var(--ok); font-weight:550; }
+  #configMetrics { display:flex; gap:8px 16px; flex-wrap:wrap; margin-top:14px; font-size:13px; }
+  #configMetrics b { margin-left:6px; }
+  #configMessage:not(:empty) { margin-top:14px; padding:9px 12px; font-size:13px; }
+  #configBackup { margin-top:10px; }
+  @media(max-width:1160px) {
+    #configPanel .config-layout { grid-template-columns:1fr; gap:20px; }
+    #configPanel .config-context dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:7px 14px; }
+    #configPanel .config-context dt { margin:0; }
+  }
+  @media(max-width:620px) {
+    #configPanel .tabs { display:grid; grid-template-columns:1fr 1fr; }
+    #configPanel .tabs button { padding-inline:4px; }
+    #configDirty { flex-basis:100%; }
+    #configDelta > div { grid-template-columns:1fr auto 1fr; gap:5px 10px; }
+    #configDelta > div > :first-child { grid-column:1/-1; }
+  }
+  body:not([data-view="tm"]) #tmOnboarding, #tmOnboarding[hidden], #tmOnboarding [hidden] { display:none; }
+  #tmOnboarding { margin-top:26px; }
+  #tmOnboarding h2 { margin:0; font:600 21px/1.4 var(--serif); }
+  #tmOnboarding p { margin:7px 0 15px; font-size:13px; }
+  #tmOnboarding .rowflex { gap:10px; margin-top:14px; }
+  #tmOnboarding .mono { font-size:12px; overflow-wrap:anywhere; }
+  #tmOnboarding input[type=file] { padding:5px; width:260px; font-size:13px; }
+  #tmOnboarding :is(#onboardInspect,#onboardApply) { margin-left:auto; }
+  #onboardStats { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr)); gap:8px; margin:16px 0; }
+  #onboardStats div { padding:10px 14px; background:var(--bg); border-radius:10px; font-size:12px; color:var(--muted); }
+  #onboardStats strong { display:block; font-size:21px; color:var(--fg); }
+  #onboardRows { margin-top:10px; }
+  #onboardRows table { table-layout:fixed; }
+  #onboardRows th { white-space:normal; }
+  #onboardRows td { overflow-wrap:anywhere; }
+  #onboardRows small { display:block; color:var(--muted); }
+  #onboardReview { border-top:1px solid var(--border); margin-top:18px; padding-top:16px; }
+  #onboardReview input[type=checkbox] { vertical-align:middle; margin-right:6px; }
+  #onboardMessage { display:block; margin-top:12px; overflow-wrap:anywhere; }
+  #onboardMessage:empty { display:none; }
+  @media(max-width:620px) {
+    #tmOnboarding :is(#onboardInspect,#onboardApply) { width:100%; }
+    #onboardRows table, #onboardRows tbody, #onboardRows td, #onboardRows tr { display:block; }
+    #onboardRows thead { position:absolute; clip-path:inset(100%); width:1px; height:1px; overflow:hidden; }
+    #onboardRows td { padding:3px 0; border:none; }
+    #onboardRows tr { padding:12px 0; border-top:1px solid var(--border); }
+    #onboardRows td:nth-child(2) { color:var(--muted); }
+  }
   @media(max-width:980px) {
     body { display:block; }
     .menu { display:flex; position:relative; padding:5px; }
@@ -188,6 +273,9 @@
     <button type="button" data-open="history" id="historyLink">
       <svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>变更历史
     </button>
+    <button type="button" data-open="config" id="configLink" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>项目配置
+    </button>
   </nav>
   <h2>最近运行<span id="runCount"></span></h2>
   <div class="runlist" id="runlist"><div class="empty">载入中…</div></div>
@@ -222,6 +310,10 @@
         <path fill="var(--accent)" d="M174 3h15v3h-4v2h4v3h-15zM35 29h6v3h3v-3h5v2h-4v3h-5v-3h-5zM52 20h5v2h2v-2h5v2h-4v2h-4v-2h-4z"/>
         <path fill="var(--panel)" d="M170 62V51h2v-2h4v2h2v11zM171 34v-5h3v5z"/>
       </svg>
+    </div>
+    <div class="note" id="configPrompt" hidden>
+      <span>已有译文可直接复用。需要机器翻译时，请先配置模型服务。</span>
+      <button type="button" id="setupProvider">配置模型</button>
     </div>
     <div class="sheet">
       <div class="taskgrid">
@@ -267,6 +359,126 @@
     <div id="taskMessage" role="status"></div>
     <div id="preflightPanel"><div class="empty">预检只读取资源和翻译记忆库，不调用模型。</div></div>
   </section>
+  <section id="configPanel" aria-labelledby="configTitle" hidden>
+    <div class="intro">
+      <div><h1 id="configTitle">项目配置</h1>
+        <p>设置当前游戏的翻译与构建方式。保存后应用到后续任务。</p></div>
+      <span id="configStatus" class="chip"></span>
+    </div>
+    <div class="sheet">
+      <div id="configTabs" class="tabs" role="group" aria-label="配置分类">
+        <button type="button" data-config-tab="provider" aria-pressed="true">模型服务</button>
+        <button type="button" data-config-tab="project" aria-pressed="false">项目与资源</button>
+        <button type="button" data-config-tab="tm" aria-pressed="false">翻译记忆库</button>
+        <button type="button" data-config-tab="build" aria-pressed="false">构建输出</button>
+      </div>
+      <div class="config-layout">
+        <fieldset id="configFields" disabled>
+          <section id="config-provider">
+            <h2>模型服务</h2>
+            <p class="config-help">使用兼容 OpenAI 的服务。只有翻译计划中仍待翻译的内容会发送给模型。</p>
+            <div class="taskgrid">
+              <label class="wide">服务根地址<input data-setting="provider.base_url" type="url" autocomplete="off" placeholder="填写服务的完整根地址" required></label>
+              <label>模型 ID<input data-setting="provider.model" autocomplete="off" required></label>
+              <label>密钥环境变量名<input data-setting="provider.api_key_env" autocomplete="off" placeholder="LOCALIZER_API_KEY" required></label>
+            </div>
+            <div class="note">只填写变量名。密钥保存在系统环境或任务指定的 .env 文件中。</div>
+            <details id="configLimits"><summary>并发与生成参数</summary>
+              <div class="taskgrid">
+                <label>并发数<input type="number" min="1" data-setting="provider.concurrency" required></label>
+                <label>超时秒数<input type="number" min="1" data-setting="provider.timeout_seconds" required></label>
+                <label>上下文窗口<input type="number" min="2" data-setting="provider.context_window" required></label>
+                <label>最大输出令牌数<input type="number" min="1" data-setting="provider.max_output_tokens" required></label>
+                <label>温度<input type="number" min="0" max="2" step="any" data-setting="provider.temperature" required></label>
+              </div>
+            </details>
+            <div id="configTokenizerGroup">
+              <div class="taskgrid">
+                <label class="wide">本地分词器<input id="configTokenizer" data-setting="provider.tokenizer.model" list="configTokenizerOptions" autocomplete="off" placeholder="留空使用内置估算器"></label>
+                <datalist id="configTokenizerOptions"></datalist>
+              </div>
+              <p class="config-help">可选择已有缓存或填写仓库 ID。分词器独立于服务端模型，检查时只读取本地文件。</p>
+              <div id="configTokenizerOptionsPanel" class="taskgrid" hidden>
+                <label>分词器版本<input data-setting="provider.tokenizer.revision" autocomplete="off" placeholder="main"></label>
+                <label>任务加载策略<select data-setting="provider.tokenizer.local_files_only">
+                  <option value="false">缓存缺失时允许下载</option>
+                  <option value="true">仅使用本地缓存</option>
+                </select></label>
+              </div>
+              <div class="probe">
+                <span id="configTokenizerStatus" role="status" aria-live="polite"></span>
+                <button type="button" id="configTokenizerRetry" hidden>重新检查</button>
+                <button type="button" id="configTokenizerDownload" class="action" aria-describedby="configTokenizerHint" hidden>下载分词器</button>
+              </div>
+              <p id="configTokenizerHint" class="config-help" hidden></p>
+              <div id="configTokenizerSource" class="mono muted" data-i18n-raw hidden></div>
+            </div>
+          </section>
+          <section id="config-project" hidden>
+            <h2>项目与资源</h2>
+            <p class="config-help">资源目录仅影响当前环境。其他配置由同一游戏的各环境共享。</p>
+            <div class="taskgrid">
+              <label>显示名称<input data-setting="project.name" required></label>
+              <label>游戏版本<input data-setting="project.game_version" placeholder="1.0.0" maxlength="64" required></label>
+              <label class="wide">当前资源目录<input data-setting="paths.source" autocomplete="off" required></label>
+            </div>
+            <div class="note">相对路径以项目文件所在目录为准。更换资源时请保持相对路径和键名稳定。</div>
+            <dl id="configResources"></dl>
+          </section>
+          <section id="config-tm" hidden>
+            <h2>翻译记忆库</h2>
+            <p class="config-help">先按资源坐标和原文匹配 TM，再根据以下策略复用其他位置的译文。</p>
+            <div class="taskgrid">
+              <label class="wide">跨坐标复用<select data-setting="tm.global_exact_match">
+                <option value="reviewed_only">仅复用已审核且一致的同源译文</option>
+                <option value="disabled">关闭跨坐标复用</option>
+                <option value="reviewed_or_legacy_converged">已审核译文及旧库收敛结果</option>
+              </select></label>
+            </div>
+            <div class="note">项目 ID、语言对和数据库路径保持不变。机器译文仍须通过发布质量门才能进入正式 TM。</div>
+            <dl id="configTmPaths"></dl>
+          </section>
+          <section id="config-build" hidden>
+            <h2>构建输出</h2>
+            <p class="config-help">设置后续 ZIP 制品的命名和打包方式。已有制品不会被重写。</p>
+            <div class="taskgrid">
+              <label>制品前缀<input data-setting="build.artifact_prefix" required></label>
+              <label>发布通道<input data-setting="build.release_channel" required></label>
+              <label>压缩方式<select data-setting="build.compression">
+                <option value="deflate">Deflate</option><option value="lzma">LZMA</option><option value="stored">仅存储</option>
+              </select></label>
+              <label>压缩包内根目录<input data-setting="build.archive_root" placeholder="可选"></label>
+              <label>加密方式<select data-setting="build.encryption">
+                <option value="none">不加密</option><option value="aes256">AES-256</option>
+              </select></label>
+              <label id="configPasswordLabel">密码环境变量名<input data-setting="build.password_env" autocomplete="off" placeholder="ZIP_PASSWORD"></label>
+            </div>
+            <dl id="configOutputPaths"></dl>
+          </section>
+        </fieldset>
+        <div class="config-context">
+          <h3>当前项目</h3>
+          <dl id="configContext"></dl>
+        </div>
+      </div>
+      <section id="configPreview" tabindex="-1" hidden>
+        <h2>确认配置更改</h2>
+        <div id="configDelta"></div>
+        <div id="configMetrics"></div>
+        <p id="configWarning" class="note warn" hidden>请核对服务地址和环境变量名。翻译时，服务将接收对应凭据和待译内容。</p>
+        <p id="configTokenizerWarning" class="note warn" hidden>有待译内容且缓存不足时，任务预检会尝试下载所选分词器。</p>
+        <p class="note">验证未联网。保存前会备份原配置，所有环境的任务预检将失效。</p>
+      </section>
+      <div class="actions">
+        <span id="configDirty" class="muted" role="status"></span>
+        <button type="button" id="configReset" class="action secondary">重新读取</button>
+        <button type="button" id="configCheck" class="action" disabled>验证更改</button>
+        <button type="button" id="configSave" class="action" hidden>保存并应用</button>
+      </div>
+      <div id="configMessage" role="status" aria-live="polite"></div>
+      <div id="configBackup" class="mono" data-i18n-raw hidden></div>
+    </div>
+  </section>
   <section id="runPanel" hidden>
     <h1>运行详情</h1>
     <div class="pipeline" id="pipeline"></div>
@@ -278,6 +490,49 @@
   <section id="projectStateSection" hidden>
     <h1>项目状态</h1>
     <div id="tmPanel"><div class="empty">载入中…</div></div>
+    <section class="sheet" id="tmOnboarding" aria-labelledby="onboardHeading" hidden>
+      <h2 id="onboardHeading">接入已有汉化</h2>
+      <p class="muted">预检当前资源与翻译记忆库。可选用 Seed 文件核对外部译文。预检不会调用模型或写入 TM。</p>
+      <div class="mono" id="onboardSource"></div>
+      <div class="rowflex">
+        <label for="onboardFile">外部 Seed（可选）</label>
+        <input type="file" id="onboardFile" accept=".json,application/json">
+        <button type="button" id="onboardClear" hidden>移除文件</button>
+        <button type="button" class="action" id="onboardInspect">预检接入</button>
+      </div>
+      <div id="onboardResult" hidden>
+        <div id="onboardStats"></div>
+        <div id="onboardScope" class="muted"></div>
+        <div class="rowflex">
+          <label for="onboardFilter">核对范围</label>
+          <select id="onboardFilter"></select>
+          <button type="button" id="onboardTemplate" class="secondary">下载空白 Seed 模板</button>
+        </div>
+        <div id="onboardTemplateBox" hidden>
+          <label for="onboardSeedText">复制以下内容并另存为 UTF-8 JSON 文件</label>
+          <textarea id="onboardSeedText" class="mono" rows="6" readonly></textarea>
+        </div>
+        <div id="onboardRows" class="scroll tall" tabindex="0">
+          <table><thead><tr><th>资源与键</th><th>源文内容</th><th>译文</th><th>处理结果</th></tr></thead>
+            <tbody id="onboardBody"></tbody></table>
+        </div>
+        <div class="rowflex" id="onboardPages">
+          <button type="button" class="secondary" id="onboardPrev">上一页</button>
+          <span class="muted" id="onboardPage" aria-live="polite"></span>
+          <button type="button" class="secondary" id="onboardNext">下一页</button>
+        </div>
+        <p class="note" id="onboardHint"></p>
+        <div id="onboardReview" hidden>
+          <label><input type="checkbox" id="onboardAttest">我已复核全部可入库译文，同意将其标记为人工审核通过的正式译文。</label>
+          <div class="rowflex">
+            <label for="onboardActor">审核人</label>
+            <input id="onboardActor" maxlength="128" autocomplete="off" type="text">
+            <button type="button" class="action" id="onboardApply" disabled>确认写入 TM</button>
+          </div>
+        </div>
+      </div>
+      <div id="onboardMessage" role="status" aria-live="polite"></div>
+    </section>
   </section>
   <div id="taskStatus" class="note"></div>
   <details id="about">
@@ -297,6 +552,7 @@ const num = (n) => (n ?? 0).toLocaleString("zh-CN");
 
 let overview = null, runs = [], selectedRun = null, detail = null, activeTab = "summary";
 let taskProfiles = [], tasks = [], currentPreflight = null;
+let readOnlyTaskNotice = "";
 let selectedVariant = new URLSearchParams(window.location.search).get("variant") || "";
 let qaFilter = { severity: "", code: "", q: "" };
 let qaOffset = 0;
@@ -322,6 +578,8 @@ function showView(view) {
   document.body.dataset.view = view;
   $("preparePanel").hidden = view !== "prepare";
   $("runPanel").hidden = view !== "run";
+  $("configPanel").hidden = view !== "config";
+  if (view === "config") dashboard.settings?.open();
   $("projectStateSection").hidden = !["tm", "history"].includes(view);
   $("menuToggle").checked = false;
   for (const link of document.querySelectorAll("[data-open]")) {
@@ -341,8 +599,9 @@ document.querySelector("nav").addEventListener("click", (event) => {
 
 function variantLabel(name) {
   const key = String(name || "").toLowerCase();
-  if (["live", "ru"].includes(key)) return "RU 正式服";
-  if (["pts", "pt"].includes(key)) return "PT 测试服";
+  const env = overview?.project?.variants?.find(item => item.name === name)?.release_env;
+  if (env === "RU" && ["live", "ru"].includes(key)) return "RU 正式服";
+  if (env === "PT" && ["pts", "pt"].includes(key)) return "PT 测试服";
   return name || "单一资源目录";
 }
 
@@ -355,17 +614,23 @@ function scopedApiPath(path, variant = selectedVariant) {
 
 async function api(path, variant = selectedVariant) {
   const target = scopedApiPath(path, variant);
-  const res = await fetch(target, { headers: { Accept: "application/json" } });
+  const headers = { Accept: "application/json" };
+  if (globalThis.localizerDesktopSession) headers["X-Localizer-Session"] = globalThis.localizerDesktopSession;
+  const res = await fetch(target, { headers });
   if (!res.ok) throw new Error(`${res.status} ${path}`);
   return res.json();
 }
 
 async function postApi(path, payload) {
+  if (requests.has("variant")) throw new Error("正在切换资源环境，请稍后重试。");
+  if (readOnlyTaskNotice) throw new Error(readOnlyTaskNotice);
   const release = dashboard.workflow?.startAction();
+  const headers = { Accept: "application/json", "Content-Type": "application/json", "X-Localizer-Action": "1" };
+  if (globalThis.localizerDesktopSession) headers["X-Localizer-Session"] = globalThis.localizerDesktopSession;
   try {
     const res = await fetch(path, {
       method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Localizer-Action": "1" },
+      headers,
       body: JSON.stringify({ ...payload, variant: selectedVariant }),
     });
     const body = await res.json().catch(() => ({}));
@@ -490,7 +755,13 @@ function renderVariantOptions() {
 }
 
 async function switchVariant(variant, { updateTaskForm = true } = {}) {
+  if (dashboard.settings && !dashboard.settings.canSwitch()) {
+    renderVariantOptions();
+    return false;
+  }
   const current = latestRequest("variant");
+  const previousVersion = $("taskVersion").value;
+  requests.delete("refresh");
   invalidatePreflight();
   const form = $("taskMessage");
   let summary, profiles, runPayload, taskPayload;
@@ -527,7 +798,9 @@ async function switchVariant(variant, { updateTaskForm = true } = {}) {
   if (updateTaskForm) {
     $("taskProfile").value = "";
     $("profileName").value = "";
-    $("taskVersion").value = overview.project.game_version || "";
+    if ($("taskVersion").value === previousVersion) {
+      $("taskVersion").value = runPayload.suggested_version ?? overview.project.game_version ?? "";
+    }
     $("taskSource").value = overview.paths.source?.path || "";
     $("taskRunId").value = "";
   }
@@ -538,6 +811,8 @@ async function switchVariant(variant, { updateTaskForm = true } = {}) {
   $("tabBody").innerHTML = `<div class="empty">左侧选择一次运行</div>`;
   message(form, "ok", `已切换到 ${variantLabel(selectedVariant)}`);
   dashboard.history?.reset();
+  dashboard.onboarding?.reset();
+  dashboard.settings?.reset();
   return true;
 }
 
@@ -556,6 +831,10 @@ function publishSummary(target) {
 }
 
 function renderTaskStatus() {
+  if (readOnlyTaskNotice) {
+    $("taskStatus").textContent = readOnlyTaskNotice;
+    return;
+  }
   dashboard.publish?.decorate();
   const latest = tasks[0];
   if (!latest) {
@@ -1763,16 +2042,24 @@ window.addEventListener("beforeunload", (event) => {
 
 /* --------------------------------------------------------------------- tm */
 
+function tmStatus(tm) {
+  // Authority is a legacy migration flag. A fresh game already uses its own SQLite TM.
+  if (tm.authoritative) return {label: "权威源", value: "已切换为权威", chip: "TM 已是权威源"};
+  if (tm.legacy_sync?.length || tm.by_origin?.legacy) {
+    return {label: "权威源", value: "影子库（非权威）", chip: "TM 影子库（非权威）"};
+  }
+  return {label: "TM 类型", value: "项目 SQLite TM", chip: "项目 TM 已连接"};
+}
+
 function renderTm() {
   const tm = overview?.tm, base = overview?.legacy_baseline;
   if (!tm?.available) { $("tmPanel").innerHTML = unavailable(tm); }
   else {
     const g = (obj) => Object.entries(obj || {}).map(([k, v]) =>
       `<span class="chip">${esc(k)} <b>${num(v)}</b></span>`).join(" ") || "—";
+    const status = tmStatus(tm);
     $("tmPanel").innerHTML = `<dl class="kv">
-      <dt>权威源</dt><dd>${tm.authoritative
-        ? `<span class="chip warn">已切换为权威</span>`
-        : `<span class="chip ok">影子库（非权威）</span>`}</dd>
+      <dt>${status.label}</dt><dd><span class="chip ${tm.authoritative ? "warn" : "ok"}">${status.value}</span></dd>
       <dt>条目总数</dt><dd>${num(tm.total)}（正式 ${num(tm.formal)}）</dd>
       <dt>来源</dt><dd>${g(tm.by_origin)}</dd>
       <dt>审核状态</dt><dd>${g(tm.by_review_state)}</dd>
@@ -1807,7 +2094,7 @@ function renderHeader() {
   // 当前 variant 决定资源、运行、输出、审查与任务 API 的完整作用域。
   const variantChip = p.active_variant
     ? ` · <span class="mono">${esc(p.active_variant)}</span>` +
-      (p.variants?.length > 1
+      (p.variants?.length > 1 && variantLabel(p.active_variant) !== p.active_variant
         ? `<span class="muted" style="font-size:12px"> （${esc(variantLabel(p.active_variant))}）</span>`
         : "")
     : "";
@@ -1818,15 +2105,17 @@ function renderHeader() {
     · ${esc(p.workflow_mode)}${variantChip}${releaseChip}`;
   const tm = overview.tm;
   $("tmChip").className = "chip " + (tm?.available ? (tm.authoritative ? "warn" : "ok") : "");
-  $("tmChip").textContent = tm?.available
-    ? (tm.authoritative ? "TM 已是权威源" : "TM 影子库（非权威）") : "TM 未创建";
+  dashboard.settings?.updatePrompt();
+  $("tmChip").textContent = tm?.available ? tmStatus(tm).chip
+    : (tm?.live_stats_disabled ? tm.reason : "TM 未创建");
 }
 
-async function refresh(initial = null, includeDetail = true) {
+async function refresh(initial = null, includeDetail = true, initialHistory = null) {
+  if (requests.has("variant")) return;
   const current = latestRequest("refresh");
   try {
     const [summary, runData, taskData] = await Promise.all([
-      initial || api("/api/overview"), api("/api/runs"), api("/api/tasks"),
+      initial || api("/api/overview"), initialHistory || api("/api/runs"), api("/api/tasks"),
     ]);
     if (!current()) return;
     overview = summary;
@@ -1858,11 +2147,15 @@ async function refresh(initial = null, includeDetail = true) {
   }
 }
 
-Promise.all([api("/api/task-profiles"), api("/api/overview")]).then(([profiles, initial]) => {
+Promise.all([api("/api/task-profiles"), api("/api/overview"), api("/api/runs")]).then(([profiles, initial, history]) => {
   taskProfiles = profiles.profiles; overview = initial;
   selectedVariant = initial.project.active_variant || "";
+  dashboard.onboardingEnabled = Boolean(profiles.enabled);
+  dashboard.onboarding?.reset();
+  dashboard.settings?.init(Boolean(profiles.enabled));
+  if (new URLSearchParams(window.location.search).get("view") === "tm") showView("tm");
   renderVariantOptions();
-  $("taskVersion").value = initial.project.game_version || "";
+  if (!$("taskVersion").value) $("taskVersion").value = history.suggested_version ?? initial.project.game_version ?? "";
   $("taskSource").value = initial.paths.source?.path || "";
   $("taskDotenv").placeholder = initial.environment?.dotenv_files?.length
     ? `自动：${initial.environment.dotenv_files.join(", ")}`
@@ -1870,9 +2163,15 @@ Promise.all([api("/api/task-profiles"), api("/api/overview")]).then(([profiles, 
   renderTaskProfiles(); bindTaskForm();
   if (!profiles.enabled) {
     $("saveProfile").disabled = true; $("preflightTask").disabled = true; $("launchTask").disabled = true;
-    $("taskMessage").textContent = "当前绑定地址不是回环地址，任务写接口已自动关闭；此面板仅展示运行状态。";
+    if (profiles.read_only_reason === "desktop") {
+      readOnlyTaskNotice = "桌面原型为只读模式。";
+      $("preflightPanel").hidden = true;
+      renderTaskStatus();
+    } else {
+      $("taskMessage").textContent = "当前绑定地址不是回环地址，任务写接口已自动关闭；此面板仅展示运行状态。";
+    }
   }
-  refresh(initial);
+  refresh(initial, true, history);
 }).catch((err) => { $("clock").textContent = "初始化失败：" + err.message; });
 setInterval(() => {
   if (overview && $("autoRefresh").checked && !requests.has("refresh")) refresh();

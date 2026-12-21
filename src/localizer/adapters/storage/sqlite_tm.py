@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from operator import attrgetter, itemgetter
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Iterator, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Iterable, Iterator, Mapping, Optional, Sequence, Tuple
 
 from localizer.adapters.storage._tm_schema import (
     SCHEMA_VERSION,
@@ -299,6 +299,32 @@ class SQLiteTranslationMemory:
         """
         with self._human_batch(self._UPSERT_SQL, entries, allow_remote_override, reject_guarded) as (outcome, _, _):
             return outcome
+
+    def insert_reviewed_seed(
+        self,
+        entries: Sequence[TMEntry],
+        *,
+        confirm: Callable[[], dict],
+    ) -> dict:
+        """Recheck scope under the writer lock. Never replace a current TM row."""
+        if not entries or len({item.stable_identity for item in entries}) != len(entries):
+            raise TMGuardError("expected a non-empty set of unique seed coordinates")
+        receipt = {}
+
+        def guard(before):
+            if before:
+                raise TMGuardError("TM coordinates changed, inspect again")
+            receipt.update(confirm())
+
+        with self._human_batch(_INSERT, entries, False, True, guard) as (result, _, _):
+            receipt["written"] = len(result.written)
+            receipt["identities"] = result.written
+            # The attestation and the verified rows commit or roll back together.
+            self.connection.execute(
+                "INSERT INTO metadata(key, value) VALUES (?, ?)",
+                ("tm_onboard_" + receipt["receipt_id"], json.dumps(receipt, ensure_ascii=False)),
+            )
+        return receipt
 
     def _review_with_images(self, entries, allow_remote_override, guard, history):
         return self._human_batch(self._UPSERT_SQL, entries, allow_remote_override, False, guard, history)

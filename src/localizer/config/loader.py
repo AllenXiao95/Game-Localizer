@@ -18,18 +18,7 @@ class ConfigLoadError(RuntimeError):
 
 def load_project_config(path: Path) -> ProjectConfig:
     config_path = Path(path).resolve()
-    try:
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
-        raise ConfigLoadError(f"cannot read project config {config_path}: {exc}") from exc
-    if not isinstance(raw, Mapping):
-        raise ConfigLoadError(f"project config {config_path} must contain a mapping")
-    try:
-        config = _validate_project_config(raw)
-    except ValidationError as exc:
-        raise ConfigLoadError(f"invalid project config {config_path}: {exc}") from exc
-    config = _resolve_paths(config, config_path.parent)
-    config = _resolve_environment(config, config_path)
+    config = _resolve_environment(read_project_config(config_path), config_path)
     try:
         load_dotenv_files(
             config.environment.dotenv_files,
@@ -40,6 +29,22 @@ def load_project_config(path: Path) -> ProjectConfig:
             f"cannot load dotenv for project config {config_path}: {exc}"
         ) from exc
     return config
+
+
+def read_project_config(path: Path) -> ProjectConfig:
+    """Read and validate project paths without discovering or loading credentials."""
+    config_path = Path(path).resolve()
+    try:
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise ConfigLoadError(f"cannot read project config {config_path}: {exc}") from exc
+    if not isinstance(raw, Mapping):
+        raise ConfigLoadError(f"project config {config_path} must contain a mapping")
+    try:
+        config = _validate_project_config(raw)
+    except ValidationError as exc:
+        raise ConfigLoadError(f"invalid project config {config_path}: {exc}") from exc
+    return _resolve_paths(config, config_path.parent)
 
 
 def _resolve_paths(config: ProjectConfig, base: Path) -> ProjectConfig:

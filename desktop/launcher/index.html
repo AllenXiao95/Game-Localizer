@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Game Localizer</title>
+  <link rel="stylesheet" href="launcher.css">
+  <script src="launcher.js" defer></script>
+</head>
+<body>
+  <main id="launcher">
+    <h1>游戏项目</h1>
+    <p id="intro">选择项目根目录，即可打开已有游戏或接入新游戏。</p>
+    <p id="root" hidden></p>
+    <div class="controls">
+      <label id="games" hidden>当前游戏
+        <select id="project"></select>
+      </label>
+      <button id="chooseDirectory" type="button" disabled>选择项目根目录…</button>
+      <button id="newGame" type="button" hidden>接入新游戏…</button>
+      <button id="refresh" type="button" class="secondary" hidden>刷新列表</button>
+      <button id="choose" type="button" class="secondary" disabled>打开单个文件…</button>
+      <button id="retry" type="button" hidden>重新打开</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+  <dialog id="newGameDialog" aria-labelledby="newGameHeading">
+    <form id="newGameForm">
+      <h2 id="newGameHeading">接入新游戏</h2>
+      <p>先检查资源能否生成翻译计划，再创建项目。游戏资源保持原样，已有译文需在翻译记忆库中复核后入库。</p>
+      <fieldset id="newGameFields">
+        <div class="pair">
+          <label>游戏 ID<input id="gameId" required maxlength="64" placeholder="harbor" autofocus></label>
+          <label>显示名称（可选）<input id="gameName" maxlength="100" placeholder="港湾"></label>
+        </div>
+        <p class="location" id="projectLocation"></p>
+        <label for="gameSource">资源目录</label>
+        <div class="controls"><input id="gameSource" required placeholder="游戏本地化文件所在目录">
+          <button type="button" class="secondary" id="browseSource">浏览…</button></div>
+        <div class="pair">
+          <label>原文语言<input id="gameFrom" value="en-US" required></label>
+          <label>译文语言<input id="gameTo" value="zh-Hans" required></label>
+          <label>资源格式<select id="gameFormat">
+            <option value="gettext">Gettext · PO / MO</option>
+            <option value="keyed_source">Gettext · msgid 为键</option>
+            <option value="paratranz_json">JSON · 数组条目</option>
+            <option value="paradox_yml">Paradox · YML</option>
+          </select></label>
+          <label>游戏版本<input id="gameVersion" value="1.0.0" maxlength="64" required></label>
+        </div>
+        <div class="pair fields" id="gameJsonFields" hidden>
+          <label>键字段<input id="gameKey" value="key"></label>
+          <label>原文字段<input id="gameOriginal" value="original"></label>
+          <label>译文字段<input id="gameTranslation" value="translation"></label>
+        </div>
+        <p>项目使用独立的 SQLite TM。预检无需密钥，有待译内容时可在「项目配置」中设置模型服务。</p>
+        <div class="controls footer">
+          <button type="button" class="secondary" id="cancelCreate">取消</button>
+          <button type="submit" id="confirmCreate">验证并创建</button>
+        </div>
+      </fieldset>
+      <p id="createStatus" role="status" aria-live="polite"></p>
+    </form>
+  </dialog>
+  <iframe id="dashboard" title="项目 Dashboard" sandbox="allow-scripts allow-same-origin allow-modals" hidden></iframe>
+</body>
+</html>

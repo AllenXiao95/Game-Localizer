@@ -23,8 +23,10 @@ from localizer.application.local_build import BuildMode
 from localizer.application.artifact import ReleaseBundle
 from localizer.application.publish import PublishOrchestrator
 from localizer.adapters.storage.sqlite_tm import (
-    SQLiteTranslationMemory, TMEntry, _retirement_candidates,
+    SQLiteTranslationMemory, TMEntry, TMGuardError, _retirement_candidates,
 )
+from localizer.application.tm_onboarding import TMOnboarding
+from localizer.migrations.tm_seed import TMSeedImportRefused
 from localizer.application.project_runner import ProjectRunner, StaleFormalEntryError
 from localizer.application.quality_gate import QualityGateError
 from localizer.config.models import ProjectConfig, _model_data, _validate_project_config
@@ -236,6 +238,12 @@ class TaskService(_TaskQueue):
         self._is_busy = is_busy or self._local_busy
         self._maintenance_lock = maintenance_lock or threading.RLock()
 
+    def use_project_config(self, config: ProjectConfig) -> None:
+        """Called under the shared admission lock, with no active tasks."""
+        with self._lock:
+            self.config = config
+            self._preflights.clear()
+
     def list_profiles(self) -> list[dict]:
         return self.profiles.list()
 
@@ -271,6 +279,7 @@ class TaskService(_TaskQueue):
 
     def preflight(self, payload: Mapping[str, Any]) -> dict:
         """只读扫描资源和 TM，不调用 Provider、不创建 run 工作区。"""
+        started_with = self.config
         request = self._request(payload)
         config, plan, runtime = self._plan(request, warmup=True)
         preflight_id = uuid.uuid4().hex
@@ -284,6 +293,8 @@ class TaskService(_TaskQueue):
         if runtime is not None:
             result["runtime"] = runtime
         with self._lock:
+            if self.config is not started_with:
+                raise ValueError("项目配置已变化，请重新预检。")
             self._preflights[preflight_id] = result
             # 预检是短生命周期页面状态，限制内存中最多保留最近 20 份。
             stale = sorted(
@@ -292,6 +303,43 @@ class TaskService(_TaskQueue):
             for item in stale:
                 self._preflights.pop(item["preflight_id"], None)
         return dict(result)
+
+    def _onboarding(self, payload: Mapping[str, Any], *, applying: bool = False):
+        self._validate_variant(payload)
+        allowed = {"variant", "seed", "fingerprint", "accepted_by" if applying else "template"}
+        if set(payload) - allowed:
+            raise ValueError("use the configured resource root and an optional inline Seed")
+        service = TMOnboarding(self.config)
+        try:
+            seed = service.loader.load_payload(payload["seed"]) if "seed" in payload else None
+        except TMSeedImportRefused as exc:
+            raise ValueError(str(exc)) from exc
+        return service, seed
+
+    def preview_onboarding(self, payload: Mapping[str, Any]) -> dict:
+        service, seed = self._onboarding(payload)
+        review = service.preview(seed)
+        if payload.get("template"):
+            if payload.get("fingerprint") != review.summary["fingerprint"]:
+                raise ValueError("资源或 TM 已变化，请重新预检后下载模板。")
+            return review.template()
+        return review.as_dict()
+
+    def apply_onboarding(self, payload: Mapping[str, Any]) -> dict:
+        with self._maintenance_lock:
+            service, seed = self._onboarding(payload, applying=True)
+            if self._is_busy():
+                raise ValueError("有任务正在运行，请等待结束后再修改共享 TM。")
+            try:
+                receipt = service.apply(
+                    seed, fingerprint=payload.get("fingerprint"),
+                    accepted_by=payload.get("accepted_by"),
+                )
+            except TMGuardError as exc:
+                raise ValueError(str(exc)) from exc
+            with self._lock:
+                self._preflights.clear()
+            return receipt
 
     def confirm_stale(self, payload: Mapping[str, Any]) -> dict:
         """人工确认资源更新后失效的 formal 记录，并按需恢复原 checkpoint。"""
@@ -499,7 +547,11 @@ class TaskService(_TaskQueue):
         if parent_run_id is not None:
             task.update(kind="rebuild", parent_run_id=parent_run_id)
         task.update(
-            run_id=run_id, **request.fields(), preflight_id=preflight_id,
+            run_id=run_id,
+            project_id=self.config.project.id,
+            release_variant=self.config.build.variant,
+            release_env=self.config.build.compatibility_metadata.env,
+            **request.fields(), preflight_id=preflight_id,
             expected_plan_fingerprint=expected_plan_fingerprint, resumed_from_task_id=resumed,
         )
         run = partial(self._run, request, run_id, expected_plan_fingerprint, parent_run_id)

@@ -53,6 +53,7 @@ nav:
   - 首页: index.md
   - 开始使用:
       - 首次安装: getting-started.md
+      - 接入新游戏与已有汉化: tm-onboarding.md
       - 使用指南: usage.md
       - 项目配置: project-configuration.md
   - 翻译记忆:
@@ -65,6 +66,7 @@ nav:
   - English:
       - Overview: en/index.md
       - Getting started: en/getting-started.md
+      - Add a game and import existing translations: en/tm-onboarding.md
       - Usage: en/usage.md
       - Project configuration: en/project-configuration.md
       - Build TM from existing resources: en/tm-bootstrap.md

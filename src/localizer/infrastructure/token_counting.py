@@ -12,18 +12,27 @@ from localizer.config.models import TokenizerSection
 
 
 logger = logging.getLogger(__name__)
+# Transformers replaces its module with a lazy module during its first import.
+# A settings check and task preflight use separate counters and can start together.
+_TOKENIZER_IMPORT_LOCK = threading.Lock()
 _OFFICIAL_HUB_ENDPOINT = "https://huggingface.co"
 # Only tokenizer assets and their configuration; never model weights.
 _TOKENIZER_PATTERNS = (
     "config.json",
-    "tokenizer*",
+    "tokenizer*.json",
+    "tokenizer.model",
+    "tokenizer.model.v*",
     "special_tokens_map.json",
     "added_tokens.json",
-    "vocab*",
+    "vocab*.json",
+    "vocab.txt",
+    "vocab.bpe",
+    "vocab.model",
     "merges.txt",
     "spiece.model",
-    "sentencepiece*",
-    "chat_template*",
+    "sentencepiece*.model",
+    "chat_template*.jinja",
+    "chat_template*.json",
     "*.tiktoken",
 )
 
@@ -45,6 +54,44 @@ def _is_download_error(error: Exception) -> bool:
     except ImportError:
         return False
     return isinstance(error, httpx.HTTPError)
+
+
+def _snapshot(config: TokenizerSection, cache_dir: Path, endpoint: str) -> Path:
+    from huggingface_hub import snapshot_download
+
+    return Path(snapshot_download(
+        repo_id=config.model, revision=config.revision, cache_dir=str(cache_dir),
+        endpoint=endpoint, allow_patterns=list(_TOKENIZER_PATTERNS),
+        ignore_patterns=["*/*", "*.safetensors", "*.bin", "*.pt", "*.gguf", "*.py"],
+    ))
+
+
+def download_tokenizer_files(config: TokenizerSection, cache_dir: Path) -> None:
+    """Fetch only tokenizer artifacts into the Hub's normal model/revision cache."""
+    if config.local_files_only or _offline_environment():
+        raise ValueError("当前处于离线模式，无法下载分词器。")
+    try:
+        from huggingface_hub import constants
+    except ImportError:
+        raise ValueError("请先安装项目的 tokenizer-huggingface 依赖。") from None
+    if constants.HF_HUB_OFFLINE:
+        raise ValueError("当前处于离线模式，无法下载分词器。")
+    try:
+        endpoint = constants.ENDPOINT
+        try:
+            _snapshot(config, cache_dir, endpoint)
+        except Exception as exc:
+            if urlsplit(endpoint).hostname != "hf-mirror.com" or not _is_download_error(exc):
+                raise
+            _snapshot(config, cache_dir, _OFFICIAL_HUB_ENDPOINT)
+    except PermissionError:
+        raise ValueError("无法写入分词器缓存，请检查目录权限。") from None
+    except Exception as exc:
+        # Hub exceptions often contain signed URLs or authorization details.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (401, 403, 404):
+            raise ValueError("无法访问分词器，请核对仓库 ID、版本和访问权限。") from None
+        raise ValueError("分词器下载失败，请检查网络、仓库和缓存目录后重试。") from None
 
 
 class HuggingFaceTokenCounter:
@@ -73,13 +120,13 @@ class HuggingFaceTokenCounter:
             if self._load_error is not None:
                 raise RuntimeError(str(self._load_error)) from self._load_error
             try:
-                from transformers import AutoTokenizer
+                with _TOKENIZER_IMPORT_LOCK:
+                    from transformers import AutoTokenizer
             except ImportError as exc:
                 raise RuntimeError(
                     "provider.tokenizer is configured but transformers is not installed; "
                     "install game-localizer[tokenizer-huggingface] or remove the tokenizer block"
                 ) from exc
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
             source: Union[str, Path] = self.config.model
             try:
                 source = self.resolved_source
@@ -91,6 +138,7 @@ class HuggingFaceTokenCounter:
                         local_files_only=True,
                     )
                 else:
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
                     self._tokenizer = self._load_from_hub(AutoTokenizer)
             except Exception as exc:
                 message = (
@@ -113,7 +161,7 @@ class HuggingFaceTokenCounter:
         except Exception as primary_error:
             if not _is_download_error(primary_error):
                 raise
-            from huggingface_hub import constants, snapshot_download
+            from huggingface_hub import constants
 
             # Match the endpoint actually used by Transformers. Hub constants
             # are read at import time; changing os.environ here is insufficient
@@ -132,15 +180,7 @@ class HuggingFaceTokenCounter:
                 _OFFICIAL_HUB_ENDPOINT,
             )
             try:
-                snapshot = Path(
-                    snapshot_download(
-                        repo_id=self.config.model,
-                        revision=self.config.revision,
-                        cache_dir=str(self.cache_dir),
-                        endpoint=_OFFICIAL_HUB_ENDPOINT,
-                        allow_patterns=list(_TOKENIZER_PATTERNS),
-                    )
-                )
+                snapshot = _snapshot(self.config, self.cache_dir, _OFFICIAL_HUB_ENDPOINT)
                 # Load by directory so optional file probes cannot return to
                 # the broken mirror after the official download succeeds.
                 return auto_tokenizer.from_pretrained(

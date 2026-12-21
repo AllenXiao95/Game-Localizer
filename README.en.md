@@ -4,55 +4,21 @@
 
 # Game Localizer
 
-[简体中文](README.md) | **English**
+[简体中文](README.md) | **English** · **0.2.0** · [Documentation](https://allenxiao95.github.io/Game-Localizer/en/) · [Changelog](CHANGELOG.md)
 
-Game Localizer is a localization pipeline for game text, not merely a machine-translation tool. It brings resource scanning, translation memory, model-assisted translation, quality assurance, human revision, artifact building, and publishing together in one traceable workflow.
+Game Localizer helps teams carry reviewed translations forward when a game changes. Each game has its own SQLite translation memory (TM). Load the new resources to see which translations you can reuse, which ones need review, and how much work remains.
 
 <p align="center">
-  <img src="assets/dashboard-overview-en.png"
-       alt="Game Localizer dashboard with task setup and recent runs in dark mode">
+  <img src="assets/dashboard-overview-en.png" alt="Harbor import preview showing 12 TM hits, 3 embedded translations to review and 2 pending entries out of 17.">
 </p>
 
-The project was open-sourced in August 2026, but the workflow itself grew out of several years of maintaining Chinese localization for *Mir Tankov*. Practices validated through recurring real game updates were generalized into this reusable framework. Localization resources and release metadata are maintained separately in [`tanki-i18n-metadata`](https://github.com/AllenXiao95/tanki-i18n-metadata), keeping redistributable framework code distinct from game-specific content and release data.
+In this update to the demo game Harbor, 12 of 17 entries match the TM. The resource file supplies translations for three more. Review and import those three and **only two entries need translating**. The entire import works offline.
 
-Game Localizer does not normalize complete resource files into TM. Each resource format is projected by a `ResourceAdapter` into common `TranslationUnit` work units; TM persists translation knowledge and governance state only, and the owning Adapter writes resolved translations back against the original resource structure. See [Core Architecture and Adapter Contract](docs/en/core-architecture.md).
+## Quick start
 
-## Project status
+### Web dashboard
 
-Game Localizer is an actively developed pre-1.0 open-source project. The current repository already includes cross-platform CI, automated regression coverage, full-history secret scanning, bilingual documentation, an example project, and explicit QualityGate / human-authorization boundaries around release and publishing workflows.
-
-The next design phase is organized as [M8: Quality Engineering, Controlled Intelligence, and Productization](docs/en/milestone-m8-agent-client.md). M8 is not a new localization kernel: quality engineering, optional Controlled Intelligence, and Tauri productization are independently validated tracks.
-
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Changelog](CHANGELOG.md)
-- [Issue tracker](https://github.com/AllenXiao95/Game-Localizer/issues)
-
-## Key features
-
-- Supports Gettext PO/MO, ParaTranz JSON, and Paradox YAML.
-- Manages SQLite translation memory with stable coordinates and source fingerprints.
-- Supports OpenAI-compatible translation models, concurrency, rate limiting, and tokenizers.
-- Checks placeholders, terminology, residual source-language text, filtering, and normalization.
-- Provides auditable human revision, failure recovery, and incremental rebuilds.
-- Builds `preview` artifacts and QualityGate-protected `release` artifacts.
-- Publishes to local directories, GitHub Releases, Cloudflare R2, and Alibaba Cloud OSS.
-
-## Documentation
-
-The complete usage documentation now lives in one documentation site. This README remains a project entry point so parallel instructions do not drift apart.
-
-- [Documentation site](https://allenxiao95.github.io/Game-Localizer/en/)
-- [Documentation source](docs/en/index.md)
-- [Core Architecture and Adapter Contract](docs/en/core-architecture.md)
-- [First-time setup](docs/en/getting-started.md)
-- [Usage guide](docs/en/usage.md)
-- [`project.yaml` reference](docs/en/project-configuration.md)
-- [TM and SQLite](docs/en/translation-memory.md)
-
-## Shortest path to a running dashboard
-
-Python 3.10 or later is required. Windows PowerShell:
+From the repository root, run the following in PowerShell with Python 3.10 or later.
 
 ```powershell
 python -m venv .venv
@@ -61,28 +27,44 @@ python -m pip install -e ".[all]"
 localizer dashboard projects/example/project.yaml --host 127.0.0.1 --port 8080
 ```
 
-Then open <http://127.0.0.1:8080>. The [documentation site](https://allenxiao95.github.io/Game-Localizer/en/) is authoritative for project configuration, credentials, CLI workflows, TM migration, and publishing.
+Open <http://127.0.0.1:8080> and select **Translation memory → Import existing translations → Preview import**. The preview leaves the TM unchanged and makes no model calls. The bundled Example Game uses different sample text from the Harbor screenshot.
 
-## Development
+### Windows desktop
+
+On Windows x64 with WebView2, extract the entire Tauri ZIP, run `game-localizer-desktop.exe` and choose a project folder. Open an existing `project.yaml` or select **接入新游戏** to add a game. The package includes its own Python service. The desktop and web interfaces use the same planner, TM and quality checks.
+
+To build the ZIP from source, install the Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK. In the Python 3.10 environment above, run the following commands. See the [Windows build and verification guide](desktop/windows/Tauri-README.md) in Chinese for details.
+
+```powershell
+python -m pip install -e ".[all,desktop-windows]" pyinstaller
+.\desktop\windows\build-tauri.ps1 -Python .\.venv\Scripts\python.exe
+```
+
+## Bring your own game
+
+1. **Create a project.** Use the desktop wizard or [`localizer project-init`](docs/en/tm-onboarding.md) to select a resource folder, language pair and format. Game Localizer supports Gettext PO/MO, ParaTranz JSON and Paradox YAML. Give each game a stable ID and keep the same project across updates.
+2. **Review existing translations.** Preview translations embedded in the resources or supply a Seed file. Review the entire batch, enter a reviewer name and confirm the import. Existing databases are backed up before writes. Matching and protected entries stay intact.
+3. **Translate the gaps.** With full TM coverage you can build offline. For model assistance, enter an OpenAI-compatible endpoint, model ID and API key environment variable name under **Project settings → Model provider**. Preview the changes and pending count before saving. Saving creates a backup of `project.yaml`.
+4. **Check and build.** Check placeholders, terminology and leftover source text. The dashboard supports targeted single-user revision. Build a `preview` and run the quality gate before creating a `release`. Publishing to a local folder, GitHub Releases, Cloudflare R2 or Alibaba Cloud OSS is a separate step.
+
+**Local tokenizers are optional.** Web and Tauri check the local cache at startup and when you change the model, tokenizer or revision. If files are missing, choose **Project settings → Model provider → Local tokenizer → Download tokenizer**. The app fetches the selected tokenizer files, reloads them locally and tests encoding. It skips model weights and leaves your draft and TM untouched. You can still reuse translations offline. [Cache and download settings](docs/en/project-configuration.md)
+
+## Documentation and development
+
+- [First-time setup](docs/en/getting-started.md) · [Usage guide](docs/en/usage.md) · [Project settings](docs/en/project-configuration.md)
+- [Add a game and import translations](docs/en/tm-onboarding.md) · [TM and SQLite](docs/en/translation-memory.md) · [Architecture and adapter contract](docs/en/core-architecture.md)
+- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Issues](https://github.com/AllenXiao95/Game-Localizer/issues) · [M8 roadmap](docs/en/milestone-m8-agent-client.md)
 
 ```powershell
 python -X utf8 -m unittest discover -s tests
-```
-
-The documentation site uses the open-source [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/). Preview it locally with:
-
-```powershell
 python -m pip install -e ".[docs]"
-mkdocs serve
+mkdocs build --strict
 ```
 
-## Current limitations
+The project grew out of years of maintaining the Chinese localization of *Mir Tankov* and was open-sourced in August 2026. Adapters extract translation units and write translations back using the original resource structure. The TM records translations, provenance and review state. Game-specific resources and release metadata live in [`tanki-i18n-metadata`](https://github.com/AllenXiao95/tanki-i18n-metadata).
 
-- Community-platform workflows currently have a configuration model and offline synchronization components, but no online API client.
-- The web dashboard targets local observability and targeted single-user revision, not multi-user approval workflows.
-- Remote publishing requires the relevant optional dependencies and environment credentials; the governance gate activates only for an explicitly declared credential-rotation event.
-- [M8: Quality Engineering, Controlled Intelligence, and Productization](docs/en/milestone-m8-agent-client.md) is currently a design proposal; its tracks are not all mandatory deliverables.
+The current version targets local, single-user workflows. Community platform integration supports offline synchronization. Remote publishing requires the relevant dependencies, credentials and authorization.
 
 ## License
 
-This project is free software licensed under the [GNU General Public License v3.0 or later](LICENSE) (SPDX: `GPL-3.0-or-later`). Third-party dependencies and external resources retain their respective licenses. See [LICENSE](LICENSE) for the complete terms.
+Game Localizer is licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`). Third-party dependencies and external resources retain their own licenses.

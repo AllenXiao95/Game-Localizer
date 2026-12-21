@@ -18,6 +18,7 @@ from localizer.ports.resource import RenderResult, ResourceDescriptor, Validatio
 @register_adapter
 class GettextAdapter:
     adapter_id = "gettext"
+    default_include = ("**/*.po", "**/*.mo")
     options_model = GettextOptions
 
     def __init__(
@@ -70,6 +71,8 @@ class GettextAdapter:
                 "tcomment": entry.tcomment,
                 "flags": tuple(entry.flags),
             }
+            if "fuzzy" in entry.flags:
+                metadata["embedded_review_blocker"] = "fuzzy_translation"
             for plural_index, msgid, msgstr in self._forms(entry):
                 source_text, translation = (
                     (msgstr, "") if self.layout == "keyed_source" else (msgid, msgstr)

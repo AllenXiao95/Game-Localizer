@@ -1,0 +1,41 @@
+:root { font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; color: #16263a; background: #f6f8fb; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; place-items: center; }
+main { width: min(590px, 92vw); padding: 30px; border: 1px solid #dbe2eb; border-radius: 10px; background: white; }
+h1 { margin: 0 0 10px; font-size: 25px; }
+p { color: #43546a; line-height: 1.6; overflow-wrap: anywhere; }
+#root { color: #526278; font-size: 13px; }
+.controls, #games { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+#games { flex-basis: 100%; margin-bottom: 5px; font-size: 14px; }
+select { min-width: 150px; max-width: 100%; flex: 1; border: 1px solid #afbdce; background: white; color: inherit; padding: 7px; border-radius: 5px; font: inherit; }
+button { padding: 8px 12px; border: 1px solid transparent; border-radius: 5px; background: #215bcb; color: white; font: inherit; cursor: pointer; }
+button.secondary { border-color: #c8d3e1; background: white; color: #294565; }
+button:disabled, select:disabled { opacity: .55; }
+:is(button, select):focus-visible { outline: 3px solid #76a1f0; outline-offset: 2px; }
+#status { margin-bottom: 0; }
+#status:empty { display: none; }
+#status[data-error="true"] { color: #962b22; }
+body.ready { grid-template-rows: auto minmax(0, 1fr); place-items: stretch; }
+.ready main { width: 100%; padding: 8px 15px; border: 0; border-bottom: 1px solid #dbe2eb; border-radius: 0; font-size: 13px; }
+.ready h1, .ready #intro, .ready #root { display: none; }
+.ready #games { flex: 0 1 auto; margin: 0; }
+.ready select { max-width: min(48vw, 430px); }
+iframe { width: 100%; height: 100%; min-height: 0; border: 0; background: white; }
+[hidden] { display: none !important; }
+dialog { color:inherit; width:min(620px,95vw); max-height:92vh; padding:24px; border:0; border-radius:14px; box-shadow:0 18px 70px #172c4c30; }
+dialog::backdrop { background:#172c4c57; }
+dialog h2 { font-size:21px; margin:0; }
+dialog p { font-size:13px; margin:8px 0 15px; }
+dialog fieldset { border:0; margin:0; padding:0; min-width:0; }
+dialog label { display:grid; font-size:13px; font-weight:600; gap:5px; }
+dialog input, dialog select { min-width:0; width:100%; border:1px solid #afbdce; border-radius:6px; padding:8px; font:400 14px "Segoe UI","Microsoft YaHei UI",sans-serif; color:inherit; }
+dialog input:focus-visible { outline:2px solid #76a1f0; outline-offset:1px; }
+dialog .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+dialog .fields { grid-template-columns:repeat(3,minmax(0,1fr)); margin-top:14px; }
+dialog .controls { margin:5px 0 14px; }
+#gameSource { flex:1; }
+dialog .location { font-size:12px; color:#526278; }
+dialog .footer { justify-content:flex-end; margin-bottom:0; }
+#createStatus { margin-bottom:0; }
+#createStatus:empty { display:none; }
+#createStatus[data-error="true"] { color:#962b22; }

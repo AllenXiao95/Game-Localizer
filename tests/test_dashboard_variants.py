@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -205,6 +207,15 @@ class PathStatusToleratesMissingPathTests(unittest.TestCase):
         self.assertEqual({"path": "", "exists": False, "configured": False}, status)
 
 
+class DashboardVersionFormTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to execute the Dashboard form")
+    def test_form_uses_scoped_history_and_preserves_explicit_versions(self) -> None:
+        subprocess.run([
+            shutil.which("node"), str(ROOT / "tests" / "dashboard_version_form.cjs"),
+            str(ROOT / "src" / "localizer" / "web" / "static" / "index.html"),
+        ], check=True, timeout=10)
+
+
 class MultiVariantOverHttpTests(unittest.TestCase):
     """走真实 HTTP 服务的端到端：崩溃是在 /api/overview 上被用户看到的。
 
@@ -256,6 +267,18 @@ class MultiVariantOverHttpTests(unittest.TestCase):
         status, payload = self._get("/api/runs")
         self.assertEqual(200, status)
         self.assertEqual(["run-pts"], [r["run_id"] for r in payload["runs"]])
+
+    def test_new_task_suggests_each_environments_own_version(self) -> None:
+        for variant, version in (("live", "1.44.0.9"), ("pts", "1.45.0.02")):
+            run = self.root / "ws" / variant / "runs" / "same-run-id"
+            run.mkdir()
+            (run / "task-request.json").write_text(
+                json.dumps({"version": version, "variant": variant}), encoding="utf-8"
+            )
+        for query, expected in (("?variant=live", "1.44.0.10"), ("?variant=pts", "1.45.0.03"),
+                                ("", "1.45.0.03")):
+            with self.subTest(query=query):
+                self.assertEqual(self._get("/api/runs" + query)[1]["suggested_version"], expected)
 
     def test_variant_query_switches_the_complete_read_scope(self) -> None:
         _, overview = self._get("/api/overview?variant=live")

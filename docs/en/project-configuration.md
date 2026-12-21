@@ -2,6 +2,27 @@
 
 [中文](../project-configuration.md) | **English**
 
+## Edit settings in the Web Dashboard and Tauri
+
+Open a project in a writable local Dashboard or Tauri window and choose **Project settings**. Start with **Translation memory** to import reviewed translations. A project with full coverage can build without a model.
+
+1. Under **Model provider**, enter the OpenAI-compatible base URL, model ID and API key variable name. Expand the generation controls to adjust concurrency, timeout, temperature and token limits. Keep keys and archive passwords in the environment or the task's `.env` file. Restart the application to inherit changes to system environment variables.
+2. **Project and files** controls the display name, game version and source directory. Only the source directory is specific to the selected environment. **Translation memory** controls reuse across locations. **Build output** controls ZIP naming, archive layout, compression and encryption.
+3. Validate the changes and check the diff, TM hits, embedded translations and pending entries. Validation and saving leave the TM untouched and make no model requests. Changes to source directories and reuse policy require a successful plan.
+4. When the queue is idle, choose **Save and apply**. All environments in the current instance receive the settings and previous preflights expire. Check task overrides and presets before running a fresh preflight. Reopen the project in any other running instances.
+
+Under **Model provider → Local tokenizer**, select a cached repository or enter a repository ID. Leave it blank for the built-in estimator. On startup, after editing the API model ID and when selecting a tokenizer or changing its revision, the editor loads the exact local tokenizer and tests encoding. Changing repositories clears the old revision. Blank revisions resolve to `main`. The API model ID never changes the tokenizer selection.
+
+Automatic checks read local files only. For a missing or incomplete snapshot, verify the repository and revision, then click **Download tokenizer**. The application downloads just the tokenizer files into the project's configured cache, reloads them locally and tests encoding. This leaves the form and TM unchanged and skips model weights. Retry a failed download or click **Check again** after repairing the cache manually.
+
+If **Local files only** is saved, switch to **Allow downloads if missing** and save the change first. Offline environments also disable downloads. Builds covered by TM still work. Task preflight applies the download policy only when translation is needed.
+
+The original file is backed up under `.localizer/config-backups/` before saving. To roll back, close the project, restore the indicated backup to the original configuration path and reopen the project. Reload after external edits. Reopen the project if the running settings differ from the file.
+
+Project ID, language pair, TM path and quality gates stay fixed in the editor. Edit YAML directly for advanced settings such as adapters and publishing targets, for configurations with anchors or aliases, and for multiline values.
+
+## Reading the configuration
+
 `project.yaml` defines what to translate, which rules/provider to use, and where results go. It does not store secrets or run state. The schema is strict: unknown, misspelled, and invalid field combinations fail `validate-config`. Relative paths are resolved from the directory containing the YAML file.
 
 Start by copying [`projects/example/project.yaml`](https://github.com/AllenXiao95/Game-Localizer/blob/master/projects/example/project.yaml). Do not enable remote publishing, AES, or legacy migration until the minimal local workflow works.
@@ -91,6 +112,8 @@ Must be `1`. This is the configuration format version, not the game version.
 | `id` | Stable machine identity and part of every TM coordinate. Changing it after TM accumulation prevents old coordinate hits. |
 | `name` | Human-facing display name; not part of paths or TM identity. |
 | `game_version` | Resource/game version used in artifacts and release identity. Use path-safe characters and omit a leading `v`. |
+
+The Dashboard's new-task form suggests the most recent version for the selected project and source variant with its final number incremented. It preserves zero padding, for example `1.44.0.009` → `1.44.0.010`. With no usable history it uses `project.game_version`. Manual edits and explicitly selected profiles take precedence.
 
 ### `paths`
 

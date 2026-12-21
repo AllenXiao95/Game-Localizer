@@ -50,6 +50,17 @@ class ResourceScanner:
         ".ini": "ini",
     }
 
+    def scan_configured(self, root: Path, adapters: Sequence) -> ScanResult:
+        """Union candidates while applying each adapter's own include/exclude pair."""
+        resources, ignored = {}, set()
+        for adapter in adapters:
+            result = self.scan(root, includes=adapter.include, excludes=adapter.exclude)
+            resources.update((item.relative_path, item) for item in result.resources)
+            ignored.update(result.ignored_symlinks)
+        return ScanResult(
+            Path(root).resolve(), tuple(resources[key] for key in sorted(resources)), tuple(sorted(ignored)),
+        )
+
     def scan(
         self,
         root: Path,

@@ -28,6 +28,7 @@ Game Localizer 是一套可追踪、可审计的游戏文本本地化流水线�
 | 某个 YAML 字段是什么意思？ | [项目配置](project-configuration.md) |
 | Adapter、TranslationUnit、TM 和原始资源之间是什么关系？ | [核心架构与 Adapter 契约](core-architecture.md) |
 | 只有已有汉化资源，没有 TM 怎么办？ | [从存量资源构建 TM](tm-bootstrap.md) |
+| 新游戏只翻译了一部分，怎样补齐 TM？ | [接入新游戏与已有汉化](tm-onboarding.md) |
 | 如何初始化、迁移或核验 SQLite TM？ | [TM 与 SQLite](translation-memory.md) |
 
 ## English

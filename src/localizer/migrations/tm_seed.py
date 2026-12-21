@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -99,6 +100,10 @@ class TMSeedLoader:
             raw = json.loads(source.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise TMSeedImportRefused(f"cannot read TM Seed {source}: {exc}") from exc
+        return self.load_payload(raw, source=str(source))
+
+    def load_payload(self, raw: object, *, source: str = "upload") -> Tuple[TranslationUnit, ...]:
+        """Validate an in-memory upload without interpreting client paths on the host."""
         if not isinstance(raw, Mapping):
             raise TMSeedImportRefused(f"TM Seed {source} root must be an object")
         self._reject_unknown(raw, self.TOP_LEVEL_FIELDS, f"TM Seed {source}")
@@ -228,25 +233,7 @@ class TMSeedImporter:
                     for code, message in unit_issues
                 )
                 continue
-            entries.append(
-                TMEntry(
-                    stable_identity=unit.stable_identity,
-                    project_id=unit.project_id,
-                    adapter_id=unit.adapter_id,
-                    relative_path=unit.relative_path,
-                    logical_key=unit.logical_key,
-                    source_text=unit.source_text,
-                    source_fingerprint=unit.source_fingerprint,
-                    translation=normalized,
-                    origin=HUMAN_REVIEW_FIELDS["origin"],
-                    review_state=HUMAN_REVIEW_FIELDS["review_state"],
-                    match_scope=HUMAN_REVIEW_FIELDS["match_scope"],
-                    classification=HUMAN_REVIEW_FIELDS["classification"],
-                    quality_state=HUMAN_REVIEW_FIELDS["quality_state"],
-                    is_formal=HUMAN_REVIEW_FIELDS["is_formal"],
-                    human_authored=HUMAN_REVIEW_FIELDS["human_authored"],
-                )
-            )
+            entries.append(self.reviewed_entry(unit, normalized))
         counts = Counter(issue.code for issue in issues)
         report = TMSeedReport(
             tuple(str(Path(path).resolve()) for path in source_files),
@@ -257,6 +244,20 @@ class TMSeedImporter:
             tuple(issues),
         )
         return report, tuple(entries)
+
+    @staticmethod
+    def reviewed_entry(unit: TranslationUnit, translation: str) -> TMEntry:
+        return TMEntry(
+            stable_identity=unit.stable_identity,
+            project_id=unit.project_id,
+            adapter_id=unit.adapter_id,
+            relative_path=unit.relative_path,
+            logical_key=unit.logical_key,
+            source_text=unit.source_text,
+            source_fingerprint=unit.source_fingerprint,
+            translation=translation,
+            **HUMAN_REVIEW_FIELDS,
+        )
 
     def apply(
         self,
@@ -278,7 +279,7 @@ class TMSeedImporter:
                 f"refusing TM Seed import: {report.rejected} coordinates failed validation; "
                 "fix the resources/seed or rules, then run the dry-run again"
             )
-        backup = self._backup(backup_path) if self.tm_path.is_file() else None
+        backup = backup_tm(self.tm_path, backup_path) if self.tm_path.is_file() else None
         with SQLiteTranslationMemory(self.tm_path) as tm:
             result = tm.apply_human_review(entries, reject_guarded=True)
         if len(result.written) != len(entries):
@@ -337,22 +338,21 @@ class TMSeedImporter:
                 )
         return issues, normalized
 
-    def _backup(self, destination: Optional[Path]) -> Path:
-        if destination is None:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            destination = self.tm_path.parent / "backups" / f"tm-before-seed-{stamp}.sqlite3"
-        target = Path(destination).resolve()
-        if target.exists():
-            raise TMSeedImportRefused(f"backup already exists: {target}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        source = sqlite3.connect(str(self.tm_path))
-        backup = sqlite3.connect(str(target))
-        try:
+
+def backup_tm(database: Path, destination: Optional[Path]) -> Path:
+    if destination is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        destination = database.parent / "backups" / f"tm-before-seed-{stamp}.sqlite3"
+    target = Path(destination).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.touch(exist_ok=False)
+    except FileExistsError as exc:
+        raise TMSeedImportRefused(f"backup already exists: {target}") from exc
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source:
+        with closing(sqlite3.connect(str(target))) as backup:
             source.backup(backup)
-        finally:
-            backup.close()
-            source.close()
-        return target
+    return target
 
 
 def write_seed_report(path: Path, report: TMSeedReport) -> None:

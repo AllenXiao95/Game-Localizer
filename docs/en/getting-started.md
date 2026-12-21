@@ -6,7 +6,7 @@
 
 - Python 3.10 or later
 - Git
-- An OpenAI Chat Completions-compatible translation endpoint; configuration validation and scanning do not require an API key
+- Machine translation requires an OpenAI Chat Completions-compatible endpoint. Configuration checks, resource scanning, TM onboarding and builds with no pending units work offline.
 
 Commands below run from the repository root. PowerShell is used for Windows examples.
 
@@ -105,7 +105,9 @@ The last two commands do not call the translation API. Values such as API URL, m
 
 ## Create a project
 
-Copy the whole example directory:
+With existing game resources, use [the onboarding guide](tm-onboarding.md) to create an isolated project with `localizer project-init` and inspect TM coverage with `localizer tm-onboard`.
+
+To start from the full example configuration, copy the example directory.
 
 ```powershell
 Copy-Item -Recurse projects\example projects\my-project

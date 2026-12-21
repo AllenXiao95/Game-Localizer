@@ -1,0 +1,6 @@
+{
+  "identifier": "launcher",
+  "description": "The bundled launcher may select a project directory, file or source, create a project and open a discovered project.",
+  "windows": ["main"],
+  "permissions": ["allow-choose-project", "allow-choose-directory", "allow-choose-source", "allow-create-project", "allow-refresh-projects", "allow-open-project", "allow-session-status", "core:event:allow-listen", "core:event:allow-unlisten"]
+}

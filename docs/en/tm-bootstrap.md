@@ -2,6 +2,8 @@
 
 [中文](../tm-bootstrap.md) | **English**
 
+For live game resources or incomplete translations, [use onboarding](tm-onboarding.md) to check coordinates, source text and existing TM. The strict offline imports below require nonempty translations. The legacy `tm-import-seed` command checks only the Seed and project constraints.
+
 ## Why an unknown structure cannot be guessed safely
 
 For arbitrary files, the framework cannot reliably infer the stable key, source field, translation field, or whether a coordinate should remain identical after files move. A wrong guess is worse than a missed import because a translation can be attached to another key and reused in later releases.

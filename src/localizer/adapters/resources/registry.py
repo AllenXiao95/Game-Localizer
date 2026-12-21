@@ -75,6 +75,14 @@ def available_adapters() -> tuple:
     return tuple(sorted(ADAPTER_FACTORIES))
 
 
+def default_includes(type_name: str) -> list[str]:
+    """Adapter-owned file hints for new projects. Probe still decides the format."""
+    discover()
+    if type_name not in ADAPTER_FACTORIES:
+        raise ValueError(f"unknown adapter {type_name!r}, available: {available_adapters()}")
+    return list(getattr(ADAPTER_FACTORIES[type_name], "default_include", ("**/*",)))
+
+
 _discovered = False
 
 
