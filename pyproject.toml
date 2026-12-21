@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "game-localizer"
 version = "0.2.0"
 description = "Game localization preprocessing, translation, QA, and publishing framework"
-readme = "README.en.md"
+readme = "README.md"
 license = { file = "LICENSE" }
 classifiers = [
   "Development Status :: 3 - Alpha",
