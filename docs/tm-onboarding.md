@@ -30,12 +30,38 @@ localizer scan $config
 | 键式 PO / MO，msgid 是键，msgstr 是原文 | `--adapter gettext --gettext-layout keyed_source` |
 | JSON 对象数组 | `--adapter paratranz_json`，默认字段为 `key`、`original`、`translation` |
 | Paradox YML | `--adapter paradox_yml`，按语言目录、文件名及文件头匹配已有目标文件 |
+| 通用 YAML | `--adapter yaml`，默认递归提取映射中的非空字符串，按下面的布局选择范围 |
 
-混合格式可多次传 `--adapter`。扫描列出各适配器筛选后的候选文件，预检再通过内容探测和抽取生成实际计划。初始化会先验证能抽取出词条，不覆盖已有项目。原游戏文件保持不变。
+混合格式可多次传 `--adapter`。扫描、入库预览和任务预检共用资源识别和抽取流程。初始化会先验证能抽取出词条，不覆盖已有项目。原游戏文件保持不变。
 
 新目录包含配置、提示词、空术语表、规则和忽略文件。首轮扫描不会创建 TM，也不读取上级目录的 `.env`。数据库、工作区和输出分别位于项目下的 `.localizer/tm.sqlite`、`.localizer/workspace` 和 `.localizer/output`。不同游戏应使用不同 ID。同一游戏的不同版本可使用 [资源变体](project-configuration.md)，共享 TM 并分别保存运行结果。
 
+### 通用 YAML
+
+在 Tauri 的「新建游戏」中选择 YAML 和布局。Web 使用 CLI 创建或已有的项目，两端都可以在「翻译记忆库」预览、复核和确认。把资源目录限定到本地化文件，避免把游戏逻辑里的字符串送入翻译。
+
+| `--yaml-layout` | 如何选择 |
+| --- | --- |
+| `mapping` / `nested` | 仅顶层字符串，或递归进入映射。数组要显式指定 |
+| `records` | `--yaml-records 'story.lines[*]' --yaml-key id --yaml-source text --yaml-translation zh --yaml-context speaker`。根数组用 `'[*]'`。省略译文字段会在输出副本中替换原文字段 |
+| `mixed` | 嵌套映射加一个具名数组。使用上面的数组参数 |
+| `multilingual` | 每个词条内含多个语言字段，例如 `--yaml-source en --yaml-translation zh`。默认使用项目语言标签 |
+| `paired` | 两个相对目录中的同名文件按键路径配对。指定数组时仅按稳定 ID 配对该数组 |
+
+例如，解包后把原文放在 `original/Strings/ru.yaml`，把已有汉化放在 `localized/Strings/ru.yaml`。两份文件都使用游戏要求的文件名。文件顺序可以不同。
+
+```powershell
+localizer project-init projects/demo-ru --project-id demo-ru --source D:/StringsWork --adapter yaml --yaml-layout paired --yaml-source-dir original --yaml-target-dir localized --source-locale ru-RU --target-locale zh-Hans
+localizer scan projects/demo-ru/project.yaml
+```
+
+在 `project.yaml` 的适配器 `options` 下可通过 `translate.include_keys` 和 `translate.exclude_keys` 缩小映射范围。匹配叶子键或完整路径。路径中键名的 `~` 和 `/` 分别编码为 `~0` 和 `~1`。对象数组按 ID 定位，调整行序不会改变坐标。仅支持 UTF-8 单文档、字符串正文和无歧义的键。对布尔值等容易触发类型推断的键或文本请加引号。重复键、缺失或重复 ID、锚点、别名和显式标签会中止处理。
+
+Web 和 Tauri 的检查结果会单列配对文件、未识别文件、没有词条的文件和未匹配的数组。待译数量只包括成功提取的词条。新建 YAML 项目会把匹配范围内的 `.yaml.dvpl` 和 `.yml.dvpl` 列为未识别文件。请使用已解包的明文，构建产物也是明文。容器封装、字体和游戏内显示需要单独验证。
+
 ## 2. 核对翻译计划
+
+配对译文在审核入库前只作为候选。正式 TM 命中优先。原文变化后，旧译文会停止自动复用，即使旧记录已归档。确认源文版本和译文后，通过当前版本的 Seed 或正常翻译流程补齐。
 
 ```powershell
 $review = localizer tm-onboard $config | ConvertFrom-Json

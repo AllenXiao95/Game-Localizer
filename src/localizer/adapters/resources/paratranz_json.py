@@ -8,7 +8,7 @@ from localizer.domain.translation_unit import TranslationUnit
 from localizer.infrastructure.atomic_io import AtomicIO
 from localizer.adapters.resources.registry import register_adapter
 from localizer.adapters.resources.options import ParaTranzJsonOptions, normalize_options
-from localizer.ports.resource import RenderResult, ResourceDescriptor, ValidationResult
+from localizer.ports.resource import RenderResult, ResourceDescriptor, ValidationResult, index_units
 
 
 @register_adapter
@@ -103,11 +103,12 @@ class ParaTranzJsonAdapter:
         raw = self._load(Path(source).resolve(strict=True))
         key_field = self.options["key_field"]
         translation_field = self.options["translation_field"]
-        translations = {unit.logical_key: unit.translation for unit in units}
+        translations = index_units(units)
         for item in raw:
-            value = translations.get(str(item[key_field]))
-            if value is not None:
-                item[translation_field] = value
+            unit = translations.get(str(item[key_field]))
+            if unit is not None and unit.translation is not None:
+                if unit.translation != (item.get(translation_field) or ""):
+                    item[translation_field] = unit.translation
         destination_path = AtomicIO.write_json(Path(destination), raw)
         validation = self.validate(destination_path)
         return RenderResult(destination_path, len(units), validation)
@@ -123,6 +124,7 @@ class ParaTranzJsonAdapter:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, list):
             raise ValueError("ParaTranz JSON root must be a list")
+        seen = set()
         for index, item in enumerate(raw):
             required = (self.options["key_field"], self.options["source_field"])
             if not isinstance(item, Mapping) or any(name not in item for name in required):
@@ -132,6 +134,9 @@ class ParaTranzJsonAdapter:
             key, source = (item[name] for name in required)
             if type(key) not in (int, str) or not str(key).strip():
                 raise ValueError(f"ParaTranz item {index} requires a stable string or integer key")
+            if str(key) in seen:
+                raise ValueError(f"duplicate resource coordinate: {path.name} / {key}")
+            seen.add(str(key))
             if not isinstance(source, str):
                 raise ValueError(f"ParaTranz item {index} requires string source text")
             translation = item.get(self.options["translation_field"])

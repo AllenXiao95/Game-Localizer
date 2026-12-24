@@ -45,6 +45,7 @@
             <option value="keyed_source">Gettext · msgid 为键</option>
             <option value="paratranz_json">JSON · 数组条目</option>
             <option value="paradox_yml">Paradox · YML</option>
+            <option value="yaml">YAML · 通用本地化资源</option>
           </select></label>
           <label>游戏版本<input id="gameVersion" value="1.0.0" maxlength="64" required></label>
         </div>
@@ -52,6 +53,32 @@
           <label>键字段<input id="gameKey" value="key"></label>
           <label>原文字段<input id="gameOriginal" value="original"></label>
           <label>译文字段<input id="gameTranslation" value="translation"></label>
+        </div>
+        <div id="gameYamlFields" hidden>
+          <label>YAML 结构<select id="yamlLayout">
+            <option value="nested">键值表或多层嵌套</option>
+            <option value="mapping">仅顶层键值</option>
+            <option value="records">对象数组</option>
+            <option value="paired">原文与译文分目录</option>
+            <option value="multilingual">同一条目下的多语言字段</option>
+            <option value="mixed">嵌套键值与指定对象数组</option>
+          </select></label>
+          <div class="pair" id="yamlPair" hidden>
+            <label>原文子目录<input id="yamlFrom" placeholder="en"></label>
+            <label>译文子目录<input id="yamlTo" placeholder="zh-CN"></label>
+          </div>
+          <div class="pair" id="yamlArray" hidden>
+            <label>数组路径<input id="yamlPath" placeholder="dialogues[*] 或 [*]"></label>
+            <label>稳定 ID 字段<input id="yamlKey" value="id"></label>
+            <label>原文字段<input id="yamlText" value="text"></label>
+            <label id="yamlOutputField">译文字段<input id="yamlTranslation" placeholder="留空则替换原文"></label>
+            <label>上下文字段<input id="yamlContext" placeholder="speaker, scene"></label>
+          </div>
+          <div class="pair" id="yamlLocales" hidden>
+            <label>原文语言字段<input id="yamlSourceField" placeholder="默认使用原文语言"></label>
+            <label>译文语言字段<input id="yamlTargetField" placeholder="默认使用译文语言"></label>
+          </div>
+          <p id="yamlTip">请选择只包含本地化资源的目录。首次导入已有译文时，请在翻译记忆库中复核后确认。</p>
         </div>
         <p>项目使用独立的 SQLite TM。预检无需密钥，有待译内容时可在「项目配置」中设置模型服务。</p>
         <div class="controls footer">

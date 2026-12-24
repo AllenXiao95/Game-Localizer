@@ -12,7 +12,7 @@ from localizer.domain.translation_unit import TranslationUnit
 from localizer.infrastructure.atomic_io import AtomicIO
 from localizer.adapters.resources.registry import register_adapter
 from localizer.adapters.resources.options import GettextOptions, normalize_options
-from localizer.ports.resource import RenderResult, ResourceDescriptor, ValidationResult
+from localizer.ports.resource import RenderResult, ResourceDescriptor, ValidationResult, index_units
 
 
 @register_adapter
@@ -65,6 +65,7 @@ class GettextAdapter:
             logical_base = self._logical_key(entry.msgctxt, entry.msgid)
             metadata = {
                 "entry_index": entry_index,
+                "gettext_layout": self.layout,
                 "msgid": entry.msgid,
                 "msgctxt": entry.msgctxt,
                 "comment": entry.comment,
@@ -95,6 +96,7 @@ class GettextAdapter:
                         metadata=metadata,
                     )
                 )
+        index_units(units)
         return tuple(units)
 
     @staticmethod
@@ -114,7 +116,7 @@ class GettextAdapter:
         destination_path = Path(destination).resolve()
         destination_path.parent.mkdir(parents=True, exist_ok=True)
         catalog = self._load(source_path)
-        by_key = {unit.logical_key: unit for unit in units}
+        by_key = index_units(units)
         for entry in catalog:
             if entry.obsolete or not entry.msgid:
                 continue

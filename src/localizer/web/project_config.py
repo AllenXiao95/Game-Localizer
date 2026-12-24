@@ -65,6 +65,8 @@ class ProjectSettings:
             "target_locale": config.languages.target,
             "workflow": config.workflow.mode,
             "adapters": [item.type for item in config.resources.adapters],
+            "yaml_layouts": [item.options.get("layout", "nested") for item in config.resources.adapters
+                             if item.type == "yaml"],
             "needs_setup": config.provider.needs_setup,
             "cached_tokenizers": _cached_ids(config.cache.tokenizers),
             "tokenizer_download_offline": _offline_environment(),
@@ -218,14 +220,23 @@ class ProjectSettings:
             if not plan.extracted_units:
                 raise ValueError("empty plan")
         except (OSError, ValueError, RuntimeError, sqlite3.Error, UnicodeError):
-            if {"paths.source", "tm.global_exact_match"} & changes.keys():
+            if {"paths.source", "tm.global_exact_match", "tm.context_policy"} & changes.keys():
                 raise ValueError("无法生成翻译计划，请检查资源目录、适配器、规则和 TM。") from None
             # A model/packaging change can be prepared while game data is offline.
             return None
-        return {
+        result = {
             "total": plan.extracted_units,
             "tm_hits": plan.tm_hits,
             "pending": len(plan.pending),
             "embedded": sum(item.embedded_translations for item in plan.files),
             "filtered": len(plan.filtered),
         }
+        if {"tm.context_policy", "tm.review_threshold"} & changes.keys() or plan.reuse_analysis.get("examples"):
+            result["reuse_analysis"] = plan.reuse_analysis
+            result["resource_coverage"] = plan.coverage
+        if plan.withheld or any(plan.coverage.get(key) for key in (
+            "unrecognized_files", "paired_files", "empty_files", "ignored_symlinks", "skipped_sections",
+        )):
+            result["resource_coverage"] = plan.coverage
+            result["withheld_translations"] = plan.as_dict()["withheld_translations"]
+        return result

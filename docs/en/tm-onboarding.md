@@ -30,12 +30,38 @@ localizer scan $config
 | Keyed PO / MO with the key in msgid and source text in msgstr | `--adapter gettext --gettext-layout keyed_source` |
 | JSON array of objects | `--adapter paratranz_json` with default fields `key`, `original`, `translation` |
 | Paradox YML | `--adapter paradox_yml` with locale folders, file names and headers identifying translated counterparts |
+| Standard YAML | `--adapter yaml` selects nonempty strings in nested mappings by default. Choose a layout below to narrow the scope |
 
-Repeat `--adapter` for mixed formats. A scan lists files matching the configured patterns. A preview probes and extracts the actual resources. Setup checks that units can be extracted, refuses existing destinations and leaves the game files intact.
+Repeat `--adapter` for mixed formats. Scan, import preview and task preflight share resource discovery and extraction. Setup checks that units can be extracted, refuses existing destinations and leaves the game files intact.
 
 The new directory contains a configuration, prompt, empty glossary, rules and ignore file. Setup leaves the TM uncreated and ignores parent `.env` files. The project uses `.localizer/tm.sqlite`, `.localizer/workspace` and `.localizer/output`. Give each game its own ID. [Variants of one game](project-configuration.md) can share TM while keeping separate run artifacts.
 
+### Standard YAML
+
+In Tauri, choose YAML and a layout when creating a game. For Web, open an existing project or create one with the CLI. Both clients let you inspect, review and approve translations in Translation Memory. Point the project at localization files to keep gameplay configuration out of the translation queue.
+
+| `--yaml-layout` | Selection |
+| --- | --- |
+| `mapping` / `nested` | Top-level strings or recursive mappings. Select arrays explicitly |
+| `records` | `--yaml-records 'story.lines[*]' --yaml-key id --yaml-source text --yaml-translation zh --yaml-context speaker`. Use `'[*]'` for a root array. Omit the translation field to replace the source field in the output copy |
+| `mixed` | Nested mappings and one named array, using the record options above |
+| `multilingual` | Language fields within each entry, e.g. `--yaml-source en --yaml-translation zh`. Defaults to project language tags |
+| `paired` | Match the same relative files and key paths under two directories. A record path restricts pairing to that array and its stable IDs |
+
+For example, place the unpacked original in `original/Strings/ru.yaml` and the existing translation in `localized/Strings/ru.yaml`. Keep the game's file name in both directories. The two files may list entries in a different order.
+
+```powershell
+localizer project-init projects/demo-ru --project-id demo-ru --source D:/StringsWork --adapter yaml --yaml-layout paired --yaml-source-dir original --yaml-target-dir localized --source-locale ru-RU --target-locale zh-Hans
+localizer scan projects/demo-ru/project.yaml
+```
+
+Under the adapter's `options` in `project.yaml`, `translate.include_keys` and `translate.exclude_keys` narrow mapping selection by leaf name or full path. Paths escape `~` and `/` in keys as `~0` and `~1`. Record IDs keep coordinates stable across reordering. Use one UTF-8 document with unambiguous keys and string values. Quote keys and text that YAML might interpret as booleans or other types. Duplicate keys, missing or duplicate IDs, anchors, aliases and explicit tags stop processing.
+
+Web and Tauri separately report paired files, unmatched files, files without entries and unmatched arrays. Only extracted entries count towards pending work. New YAML projects report matching `.yaml.dvpl` and `.yml.dvpl` files as unrecognized. Provide unpacked text. The build produces plain YAML. Verify container packaging, fonts and in-game rendering separately.
+
 ## 2. Inspect the plan
+
+Paired translations await approval before reuse. Existing TM matches have priority. A source change blocks automatic reuse of an outdated translation even after its TM entry is archived. Resolve the gap with a reviewed Seed for the current source or the normal translation workflow.
 
 ```powershell
 $review = localizer tm-onboard $config | ConvertFrom-Json

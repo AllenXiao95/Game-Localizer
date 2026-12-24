@@ -59,6 +59,7 @@ def initialize_project(
         "languages": {"source": source_locale, "target": target_locale},
         "resources": {"adapters": resources},
         "tm": {"database": "./.localizer/tm.sqlite", "global_exact_match": "reviewed_only",
+               "context_policy": "contextual",
                "commit_policy": "quality_gate"},
         "prompt": {"template": "./prompt.md"},
         "glossary": {"file": "./glossary.yaml"},
@@ -85,7 +86,9 @@ def initialize_project(
         (staging / ".gitignore").write_text("/.localizer/\n.env\n", encoding="utf-8")
         plan = ProjectRunner(load_project_config(config)).plan()
         if not plan.extracted_units:
-            raise ValueError("no translation units were extracted, check layout and languages")
+            gaps = plan.coverage["skipped_sections"] or plan.coverage["empty_files"]
+            detail = f" ({', '.join(gaps[:5])})" if gaps else ""
+            raise ValueError("no translation units were extracted, check layout and languages" + detail)
         if root.exists():
             raise FileExistsError(root)
         staging.rename(root)
@@ -94,6 +97,7 @@ def initialize_project(
         "project_id": project_id,
         "tm": str(root / ".localizer" / "tm.sqlite"),
         "files": len(plan.files),
+        "resource_coverage": plan.coverage,
         "extracted_units": plan.extracted_units,
         "provider_configured": False,
     }

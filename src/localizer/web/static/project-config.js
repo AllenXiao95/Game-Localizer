@@ -13,6 +13,7 @@
   const download = $("configTokenizerDownload"), hint = $("configTokenizerHint");
   const revision = byKey.get("provider.tokenizer.revision");
   const offline = byKey.get("provider.tokenizer.local_files_only");
+  const references = byKey.get("prompt.tm_references");
   let probeKey = "", probeTimer, lastTokenizer = "";
   const text = source => window.LocalizerI18n?.translateText(source) || source;
 
@@ -135,8 +136,10 @@
     if (!loaded) return result;
     for (const input of inputs) {
       const key = input.dataset.setting;
+      if (key.startsWith("prompt.reference_") && references.value !== "reviewed") continue;
       let value = input.value.trim();
       if (input.type === "number" && value) value = input.valueAsNumber;
+      if (key === "provider.run_request_limit" && value === "") value = null;
       if (input === tokenizer || input === revision) value = value || null;
       if (input === offline) value = value === "true";
       if (key === "build.password_env" && byKey.get("build.encryption").value === "none") value = null;
@@ -152,6 +155,7 @@
     const dirty = Object.keys(delta).length;
     const encrypted = byKey.get("build.encryption").value === "aes256";
     $("configTokenizerOptionsPanel").hidden = !tokenizer.value.trim();
+    $("configReferenceCount").hidden = $("configReferenceTokens").hidden = references?.value !== "reviewed";
     $("configPasswordLabel").hidden = !encrypted;
     byKey.get("build.password_env").required = encrypted;
     $("configFields").disabled = busy || !loaded;
@@ -185,7 +189,9 @@
       ["游戏 ID", data.project_id], ["语言对", data.source_locale + " → " + data.target_locale],
       ["资源环境", data.variant || "—"], ["项目文件", p.config], ["SQLite TM", p.tm],
     ]);
-    facts("configResources", [["资源适配器", data.adapters.join(", ")], ["提示词模板", p.prompt]]);
+    const formats = [["资源适配器", data.adapters.join(", ")]];
+    if (data.yaml_layouts?.length) formats.push(["YAML 结构", data.yaml_layouts.join(", ")]);
+    facts("configResources", [...formats, ["提示词模板", p.prompt]]);
     facts("configTmPaths", [["术语表", p.glossary], ["校验规则", p.rules], ["写入策略", data.commit_policy]]);
     facts("configOutputPaths", [["工作区", p.workspace], ["输出目录", p.output]]);
   }
@@ -250,6 +256,7 @@
         '<strong data-i18n-raw>' + esc(after) + '</strong></div>';
     }).join("");
     const p = result.plan;
+    $("configCoverage").innerHTML = dashboard.resourceCoverage?.(p) || "";
     $("configMetrics").innerHTML = p ?
       [["资源词条",p.total],["TM 命中",p.tm_hits],["资源内译文",p.embedded],
        ["计划待译",p.pending],["按规则跳过",p.filtered]].map(([label, value]) =>

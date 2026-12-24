@@ -679,6 +679,23 @@ class SQLiteTranslationMemory:
             and row["review_state"] not in {"suspect", "quarantined"}
         )
 
+    def embedded_conflict(self, identity: str, fingerprint: str) -> Optional[str]:
+        """An unresolved coordinate cannot recover a stale or rejected translation via a file."""
+        current = self.connection.execute(
+            "SELECT * FROM tm_entries WHERE stable_identity = ?", (identity,),
+        ).fetchone()
+        if current is not None:
+            if current["source_fingerprint"] != fingerprint:
+                return "stale_embedded"
+            if not self._usable(current):
+                return "rejected_embedded"
+        if self._history_table_exists() and self.connection.execute(
+            "SELECT 1 FROM tm_source_history WHERE stable_identity = ? AND source_fingerprint != ? LIMIT 1",
+            (identity, fingerprint),
+        ).fetchone():
+            return "stale_embedded"
+        return None
+
     def _history_table_exists(self) -> bool:
         # Old v2 read-only databases can gain the additive table from another writer.
         return self.connection.execute(
@@ -697,13 +714,30 @@ class SQLiteTranslationMemory:
         ).fetchone()
         return row if row is not None and self._usable(row) else None
 
+    def reviewed_prompt_rows(self, project_id: str) -> Iterator[Tuple[str, str, str]]:
+        """Current, approved pairs only. Archived, shadow and provisional rows never leave here."""
+        rows = self.connection.execute(
+            f"""SELECT stable_identity, source_fingerprint, translation FROM tm_entries
+                WHERE project_id = ? AND is_formal = 1 AND {_REVIEWED}
+                  AND classification IN ('native', 'legacy_clean')""",
+            (project_id,),
+        )
+        for row in rows:
+            yield row["stable_identity"], row["source_fingerprint"], row["translation"]
+
     def lookup_reviewed_source(
         self, project_id: str, source_fingerprint: str
     ) -> Optional[TMEntry]:
+        return self.reviewed_source_status(project_id, source_fingerprint)[0]
+
+    def reviewed_source_status(
+        self, project_id: str, source_fingerprint: str
+    ) -> Tuple[Optional[TMEntry], bool]:
+        """Distinguish no match from conflicting approvals using the same indexed reads."""
         key = project_id, source_fingerprint
         current = self.connection.execute(_CURRENT_REVIEWED, key).fetchone()
         if current is not None and current["translation"] != current["last_translation"]:
-            return None
+            return None, True
         if self._history_table_exists():
             history = self.connection.execute(_HISTORY_REVIEWED, key).fetchone()
             if history is not None:
@@ -711,8 +745,8 @@ class SQLiteTranslationMemory:
                 # translation in both tables must still agree.
                 current = current or history
                 if not (current["translation"] == history["translation"] == history["last_translation"]):
-                    return None
-        return self._from_row(current) if current is not None else None
+                    return None, True
+        return (self._from_row(current) if current is not None else None), False
 
     def lookup_legacy_coordinate(
         self,

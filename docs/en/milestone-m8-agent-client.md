@@ -7,6 +7,14 @@
 - Roadmap umbrella: [#30](https://github.com/AllenXiao95/Game-Localizer/issues/30)
 - Core architecture constraints: [Game Localizer Core Architecture and Adapter Contract](core-architecture.md)
 
+## Current verification scope
+
+1. [Offline evaluation and baselines](m8-evalcase-v1-contract.md) ([#9](https://github.com/AllenXiao95/Game-Localizer/issues/9)) check independently defined cases against candidates. Tests cover duplicate, missing, reordered and mutated items alongside valid controls. Evaluation data stays out of production prompts. Human preferences are reported separately.
+2. [TM reuse policies](project-configuration.md) compare outcomes on the same resource snapshot. Tests cover safe reuse and abstention across explicit roles, group changes, missing evidence, conflicting approvals, file moves and source edits. These decisions concern the active resources. Persistent TM health checks remain tracked by [#8](https://github.com/AllenXiao95/Game-Localizer/issues/8).
+3. [Execution budgets](project-configuration.md) limit requests and tokens per run. Tests cover out-of-order completion, retries, exhaustion, partial recovery and zero model calls on full TM coverage.
+
+These features use the existing translation plan, batch orchestrator and quality gate. Offline evaluation runs independently without an agent framework. The Prompt Workbench in [#10](https://github.com/AllenXiao95/Game-Localizer/issues/10) and automated semantic judging remain future work.
+
 ## 1. Positioning
 
 M8 is **not** a project to turn Game Localizer into a generic agent platform, nor is it a second localization architecture.

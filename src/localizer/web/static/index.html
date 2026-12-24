@@ -184,6 +184,19 @@
   #configDelta strong { color:var(--ok); font-weight:550; }
   #configMetrics { display:flex; gap:8px 16px; flex-wrap:wrap; margin-top:14px; font-size:13px; }
   #configMetrics b { margin-left:6px; }
+  .resource-coverage { margin:12px 0; overflow-wrap:anywhere; font-size:13px; }
+  .resource-coverage .rowflex { gap:8px 16px; margin-bottom:6px; }
+  .resource-coverage ul { max-height:165px; overflow:auto; margin:6px 0; padding-inline-start:22px; }
+  .resource-coverage summary { cursor:pointer; padding:4px 0; }
+  #qualityEval { margin:16px 0; }
+  #qualityEval summary { font-weight:600; color:var(--fg); cursor:pointer; }
+  #qualityEval :is(.actions,.note,.taskgrid,.scroll) { margin-top:14px; }
+  #qualityEval label { min-width:0; }
+  #qualityEval textarea { font:12px/1.6 var(--mono,monospace); }
+  #qualityEval [hidden] { display:none; }
+  #qualityEval td { white-space:pre-wrap; overflow-wrap:anywhere; }
+  #qualityEval .scroll { max-height:360px; }
+  #qualityEval .rowflex { gap:8px 14px; }
   #configMessage:not(:empty) { margin-top:14px; padding:9px 12px; font-size:13px; }
   #configBackup { margin-top:10px; }
   @media(max-width:1160px) {
@@ -376,7 +389,7 @@
         <fieldset id="configFields" disabled>
           <section id="config-provider">
             <h2>模型服务</h2>
-            <p class="config-help">使用兼容 OpenAI 的服务。只有翻译计划中仍待翻译的内容会发送给模型。</p>
+            <p class="config-help">使用兼容 OpenAI 的服务。仅为待译条目调用模型。请求包含相关上下文、适用术语和你启用的 TM 参考译文。</p>
             <div class="taskgrid">
               <label class="wide">服务根地址<input data-setting="provider.base_url" type="url" autocomplete="off" placeholder="填写服务的完整根地址" required></label>
               <label>模型 ID<input data-setting="provider.model" autocomplete="off" required></label>
@@ -389,6 +402,9 @@
                 <label>超时秒数<input type="number" min="1" data-setting="provider.timeout_seconds" required></label>
                 <label>上下文窗口<input type="number" min="2" data-setting="provider.context_window" required></label>
                 <label>最大输出令牌数<input type="number" min="1" data-setting="provider.max_output_tokens" required></label>
+                <label>运行请求上限（留空自动）<input type="number" min="1" step="1" data-setting="provider.run_request_limit"></label>
+                <label>运行 Token 上限<input type="number" min="1" step="1" data-setting="provider.run_token_limit" required></label>
+                <div class="wide config-help">所有文件、批次和重试共享额度。按输入估算和最大输出预留，服务未返回完整用量时按预留量扣减。恢复同一运行沿用已记录消耗。</div>
                 <label>温度<input type="number" min="0" max="2" step="any" data-setting="provider.temperature" required></label>
               </div>
             </details>
@@ -434,6 +450,27 @@
                 <option value="disabled">关闭跨坐标复用</option>
                 <option value="reviewed_or_legacy_converged">已审核译文及旧库收敛结果</option>
               </select></label>
+              <label class="wide">语境复用策略<select data-setting="tm.context_policy">
+                <option value="classic">兼容策略</option>
+                <option value="contextual">按语境复用</option>
+              </select></label>
+              <div class="wide config-help">验证更改可对比两种策略。同坐标原文匹配优先。按语境复用时，证据不足的同文重新待译，译文冲突需要人工复核。</div>
+              <label class="wide">复核置信度阈值（0–100）<input type="number" min="0" max="100" step="1" required data-setting="tm.review_threshold" aria-describedby="reviewThresholdHelp"></label>
+              <div class="wide config-help" id="reviewThresholdHelp">仅展示问题评分严格高于阈值的复核建议。默认 80 分。评分由规则给出，不代表概率。审核冲突和硬性校验不受影响。</div>
+            </div>
+            <h3>待译条目的 TM 参考</h3>
+            <p class="config-help" id="configReferenceHelp">开启后，模型服务会收到相似的原文和已审核译文。参考仅用于统一措辞，不计为 TM 命中。全部命中时不调用模型。</p>
+            <div class="taskgrid">
+              <label class="wide">发送参考译文<select data-setting="prompt.tm_references" aria-describedby="configReferenceHelp">
+                <option value="disabled">关闭（默认）</option>
+                <option value="reviewed">仅发送本项目已审核的相似译文</option>
+              </select></label>
+              <label id="configReferenceCount" hidden>每批参考上限（1–8 条）<input type="number" min="1" max="8" step="1" data-setting="prompt.reference_limit"></label>
+              <label id="configReferenceTokens" hidden>每批参考预算（1–2048 Token）<input type="number" min="1" max="2048" step="1" data-setting="prompt.reference_tokens"></label>
+              <label class="wide">相邻原文<select data-setting="prompt.neighbor_context">
+                <option value="disabled">关闭（默认）</option>
+                <option value="same_group">同组相邻原文和键式 Gettext 线索（最多 256 Token）</option>
+              </select></label>
             </div>
             <div class="note">项目 ID、语言对和数据库路径保持不变。机器译文仍须通过发布质量门才能进入正式 TM。</div>
             <dl id="configTmPaths"></dl>
@@ -465,6 +502,7 @@
         <h2>确认配置更改</h2>
         <div id="configDelta"></div>
         <div id="configMetrics"></div>
+        <div id="configCoverage"></div>
         <p id="configWarning" class="note warn" hidden>请核对服务地址和环境变量名。翻译时，服务将接收对应凭据和待译内容。</p>
         <p id="configTokenizerWarning" class="note warn" hidden>有待译内容且缓存不足时，任务预检会尝试下载所选分词器。</p>
         <p class="note">验证未联网。保存前会备份原配置，所有环境的任务预检将失效。</p>
@@ -490,6 +528,28 @@
   <section id="projectStateSection" hidden>
     <h1>项目状态</h1>
     <div id="tmPanel"><div class="empty">载入中…</div></div>
+    <details id="qualityEval" class="sheet" hidden>
+      <summary>离线翻译评测</summary>
+      <p class="muted">使用 EvalCase v1 与候选译文对比历史结果。数据仅在本机处理，不调用模型，不写入 TM。</p>
+      <p class="muted">可在 context.semantic_review 中声明专名、物品和动作的可接受译法。语义提示供复核，不改变硬性检查结果。</p>
+      <div class="taskgrid">
+        <label>评测集<select id="evalSuite"><option value="dev">开发集</option><option value="locked">锁定集</option></select></label>
+        <button class="secondary" id="evalDemo" type="button">载入示例</button>
+        <label class="wide">用例（JSONL）<textarea id="evalCases" spellcheck="false" data-i18n-raw></textarea></label>
+        <label>候选译文（JSONL）<textarea id="evalCandidates" spellcheck="false" data-i18n-raw></textarea></label>
+        <label>可选基线（译文或报告）<textarea id="evalBaseline" spellcheck="false" data-i18n-raw></textarea></label>
+      </div>
+      <div class="actions"><button class="secondary" id="evalClear" type="button">清空评测</button>
+        <button class="secondary" id="evalBlind" type="button">匿名对比译文</button>
+        <button class="action" id="evalRun" type="button">运行评测</button></div>
+      <div id="evalMessage" role="status" aria-live="polite"></div>
+      <div id="evalCompare" hidden></div>
+      <div id="evalResults" hidden>
+        <div id="evalSummary" aria-live="polite"></div>
+        <details><summary>报告 JSON</summary><textarea id="evalReport" readonly data-i18n-raw aria-label="报告 JSON"></textarea></details>
+        <div class="actions"><button class="secondary" id="evalExport" type="button">导出报告</button></div>
+      </div>
+    </details>
     <section class="sheet" id="tmOnboarding" aria-labelledby="onboardHeading" hidden>
       <h2 id="onboardHeading">接入已有汉化</h2>
       <p class="muted">预检当前资源与翻译记忆库。可选用 Seed 文件核对外部译文。预检不会调用模型或写入 TM。</p>
@@ -503,6 +563,7 @@
       <div id="onboardResult" hidden>
         <div id="onboardStats"></div>
         <div id="onboardScope" class="muted"></div>
+        <div id="onboardCoverage"></div>
         <div class="rowflex">
           <label for="onboardFilter">核对范围</label>
           <select id="onboardFilter"></select>
@@ -537,7 +598,7 @@
   <div id="taskStatus" class="note"></div>
   <details id="about">
     <summary>运行与审核说明</summary>
-    <p>任务之间串行执行；单个任务会按 provider.concurrency 并行翻译不同资源文件，正式 TM 仍由主线程统一提交。预设不保存 API Token 或压缩密码；release 的 AES 密码从 project.yaml 指定的环境变量读取。release 构建通过后，可在“制品”页显式发布到全部已配置 target。</p>
+    <p>任务按顺序执行。provider.concurrency 控制多文件并行或单文件内的批次并行，最多 64 路。主线程统一提交正式 TM。预设不保存 API Token 或压缩密码；release 的 AES 密码从 project.yaml 指定的环境变量读取。release 构建通过后，可在“制品”页显式发布到全部已配置 target。</p>
     <p>面板提供受控的本地任务启动，以及针对 QA 报告已识别问题的<b>单人定点修复</b>（编辑落本地 TM 并留审计）。它不组织人工审核流程：没有审核队列、任务分发或多人审批；批量人工翻译与校对统一在 ParaTranz（M5）完成。此处不提供 stage 变更入口；人工翻译与校对统一在 ParaTranz（M5）完成。</p>
     <p>阶段状态由磁盘产物反推，不是运行态权威状态。</p>
   </details>
@@ -673,6 +734,33 @@ function staleRows(entries) {
       </tbody></table></div>`;
 }
 
+function resourceCoverage(plan) {
+  const c = plan?.resource_coverage;
+  const reuse = dashboard.reuseSummary?.(plan?.reuse_analysis) || "";
+  if (c?.candidate_files == null) return reuse;
+  const counts = plan.withheld_translations || {};
+  const stale = (counts.stale_embedded || 0) + (counts.rejected_embedded || 0);
+  const files = (label, entries, warn=false) => !entries?.length ? "" :
+    `<details><summary class="${warn ? "warn" : ""}"><span>${label}</span> · ${num(entries.length)}</summary>
+       <ul class="mono" data-i18n-raw>${entries.map(path => `<li>${esc(path)}</li>`).join("")}</ul></details>`;
+  return `${reuse}<section class="resource-coverage note">
+    <div class="rowflex">
+      <span>候选文件 <b>${num(c.candidate_files)}</b></span>
+      <span>已识别源文件 <b>${num(c.recognized_files)}</b></span>
+      <span>配对译文文件 <b>${num(c.paired_files?.length || 0)}</b></span>
+    </div>
+    ${files("未识别文件", c.unrecognized_files, true)}
+    ${files("未提取到词条", c.empty_files, true)}
+    ${files("未匹配的数组路径", c.skipped_sections, true)}
+    ${files("已跳过的符号链接", c.ignored_symlinks)}
+    ${files("配对文件明细", c.paired_files)}
+    ${c.unrecognized_files?.length || c.empty_files?.length || c.skipped_sections?.length ? '<div class="warn">以上缺口未计入待译词条，请核对资源范围和适配器。</div>' : ""}
+    ${stale ? `<div class="warn"><span>已停止复用过期或未通过审核的译文</span> · ${num(stale)}</div>` : ""}
+    ${counts.unverified_pair ? `<div><span>待确认的配对译文</span> · ${num(counts.unverified_pair)}</div>` : ""}
+  </section>`;
+}
+dashboard.resourceCoverage = resourceCoverage;
+
 function renderPreflight() {
   const p = currentPreflight;
   if (!p) return;
@@ -699,18 +787,19 @@ function renderPreflight() {
         <span class="muted" id="confirmPreflightStaleMsg">确认后需重新预检，防止计划在 TM 变更后失效。</span>
       </div></div>` : "";
   $("preflightPanel").innerHTML = `<div class="rowflex" style="margin-bottom:10px">
-      <span class="chip">扫描文件 <b>${num(p.files_total)}</b></span>
+      <span class="chip">扫描文件 <b>${num(p.resource_coverage?.candidate_files ?? p.files_total)}</b></span>
       <span class="chip warn">待翻译文件 <b>${num(p.files_pending)}</b></span>
       <span class="chip">提取词条 <b>${num(p.extracted_units)}</b></span>
       <span class="chip ok">TM 命中 <b>${num(p.tm_hits)}</b></span>
       <span class="chip warn">待翻译词条 <b>${num(p.pending_units)}</b></span>
     </div>
+    ${resourceCoverage(p)}
     ${stalePanel}
     <div class="note">TM 命中来源：${scopes}<br>计划指纹：<span class="mono">${esc(p.plan_fingerprint.slice(0, 16))}…</span>。正式启动时会重新扫描并校验该指纹。</div>
     ${tokenizer ? `<div class="note">${tokenizer}</div>` : ""}
     ${pending.length ? `<div class="scroll tall"><table><thead><tr><th>待翻译文件</th><th>提取</th><th>TM 命中</th><th>待翻译</th><th>命中来源</th></tr></thead>
       <tbody>${rows}</tbody></table></div>` : `<div class="empty">所有词条均已有可用译文；启动后不会调用模型。</div>`}`;
-  $("launchTask").disabled = Boolean(stale.count);
+  $("launchTask").disabled = Boolean(stale.count || p.requires_review);
   $("confirmPreflightStale")?.addEventListener("click", async () => {
     if (p !== currentPreflight) return;
     const button = $("confirmPreflightStale"), message = $("confirmPreflightStaleMsg");
@@ -1114,6 +1203,13 @@ function viewSummary() {
     ? kv([["当前文件", workers],
           ["文件进度", `${num(r.translation_files_completed)}/${num(r.translation_files_total)}`],
           ["Provider 请求", num(r.requests)],
+          ...(r.token_limit ? [
+            ["运行请求上限", num(r.request_limit)],
+            ["预算消耗", `${num(r.budget_tokens || 0)} / ${num(r.token_limit)} Token`],
+            ["估算请求", num(r.estimated_requests || 0)],
+            ["断点命中", num(r.checkpoint_hits || 0)],
+            ["累计请求耗时", `${num(r.request_ms || 0)} ms`],
+          ] : []),
           ["输入 Token", num(r.input_tokens)],
           ["输出 Token", num(r.output_tokens)],
           ["总 Token", num(r.total_tokens)]])
@@ -1247,6 +1343,7 @@ function viewLive() {
       <span class="chip">排队 <b>${num(runtime.translation_files_queued)}</b></span>
       <span class="chip err">异常文件 <b>${num(runtime.translation_files_failed)}</b></span>
       <span class="chip">请求 <b>${num(runtime.requests)}</b></span>
+      ${runtime.token_limit ? `<span class="chip">预算消耗 <b>${num(runtime.budget_tokens || 0)} / ${num(runtime.token_limit)}</b></span>` : ""}
       <span class="chip">Token 入/出 <b>${num(runtime.input_tokens)} / ${num(runtime.output_tokens)}</b></span>
     </div>
     <div class="workergrid">${workerCards}</div>

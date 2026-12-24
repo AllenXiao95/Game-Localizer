@@ -27,6 +27,7 @@ class ParsedResponse:
 
 class ResponseParser:
     END_SENTINEL = "---END---"
+    END_LINE = re.compile(r"(?m)^[ \t]*" + re.escape(END_SENTINEL) + r"[ \t]*\r?$")
     ITEM_RE = re.compile(r"(?m)^\[(\d+)\][ \t]*(.*)$")
 
     def parse(self, response: ProviderResponse, expected_count: int) -> ParsedResponse:
@@ -34,10 +35,14 @@ class ResponseParser:
             raise ValueError("expected_count must be positive")
         if response.finish_reason == "length":
             raise TruncatedResponse("provider reported finish_reason=length")
-        sentinel_index = response.text.find(self.END_SENTINEL)
-        if sentinel_index < 0:
+        endings = list(self.END_LINE.finditer(response.text))
+        if not endings:
             raise TruncatedResponse("response is missing the end sentinel")
-        body = response.text[:sentinel_index].rstrip()
+        if len(endings) != 1:
+            raise ResponseProtocolError("response contains multiple end lines")
+        body = response.text[:endings[0].start()].rstrip()
+        if self.ITEM_RE.search(response.text[endings[0].end():]):
+            raise NumberingError("numbered items after the end line")
         matches = list(self.ITEM_RE.finditer(body))
         if not matches:
             raise NumberingError("response contains no numbered items")

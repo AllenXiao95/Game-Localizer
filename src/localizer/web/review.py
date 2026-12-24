@@ -257,7 +257,10 @@ class ReviewService:
                 validation_rule=load_validation_rule(
                     self.config.rules.file, source_locale=self.config.languages.source
                 ),
-                glossary_terms=self.terms(),
+                # Keep the editing inventory complete, but apply only this language pair in QA.
+                glossary_terms=self._glossary.load(
+                    language_pair=(self.config.languages.source, self.config.languages.target),
+                ),
             )
         return self._pipeline
 

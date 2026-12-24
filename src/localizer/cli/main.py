@@ -10,7 +10,7 @@ from typing import List, Optional
 import typer
 
 from localizer.application._run_views import _bundle_paths, _issue_context, _run_counts
-from localizer.application.scan import ResourceScanner
+from localizer.application.resource_inventory import inspect_resources
 from localizer.application.local_build import BuildMode
 from localizer.application.project_init import initialize_project
 from localizer.application.project_runner import ProjectRunner, ProviderSetupRequired
@@ -53,6 +53,43 @@ from localizer.infrastructure.atomic_io import AtomicIO
 app = typer.Typer(no_args_is_help=True, help="Game localization framework")
 
 
+@app.command("quality-eval")
+def quality_eval(
+    cases: Path = typer.Option(..., "--cases"),
+    candidates: Path = typer.Option(..., "--candidates"),
+    baseline: Optional[Path] = typer.Option(None, "--baseline"),
+    suite: str = typer.Option("dev", "--suite"),
+    review_threshold: int = typer.Option(80, "--review-threshold", min=0, max=100),
+    report: Optional[Path] = typer.Option(None, "--report"),
+) -> None:
+    """Compare offline JSONL candidates against EvalCase v1 without loading a project."""
+    from localizer.application.quality_eval import evaluate
+
+    def read(path, allow_report=False):
+        content = path.read_text(encoding="utf-8-sig").strip()
+        if content.startswith("[") or allow_report:
+            try:
+                value = json.loads(content)
+                if isinstance(value, list) or (isinstance(value, dict) and "report_version" in value):
+                    return value
+            except json.JSONDecodeError:
+                pass
+        return [json.loads(line) for line in content.splitlines() if line.strip()]
+
+    try:
+        if report and report.resolve() in {p.resolve() for p in (cases, candidates, baseline) if p}:
+            raise ValueError("Choose a report path separate from evaluation inputs")
+        result = evaluate(read(cases), read(candidates), suite=suite, review_threshold=review_threshold,
+                          baseline=read(baseline, True) if baseline else None)
+        if report:
+            AtomicIO.write_json(report, result)
+        typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+    except (ValueError, OSError, RecursionError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if not result["gate_passed"]:
+        raise typer.Exit(1)
+
+
 def _echo_json(value) -> None:
     typer.echo(json.dumps(value, ensure_ascii=False, indent=2))
 
@@ -78,7 +115,7 @@ def project_init(
     name: str = typer.Option("", "--name"),
     source: Path = typer.Option(..., "--source", exists=True, file_okay=False),
     adapter: List[str] = typer.Option(
-        ..., "--adapter", help="gettext / paratranz_json / paradox_yml，可多次指定。"
+        ..., "--adapter", help="gettext / paratranz_json / paradox_yml / yaml，可多次指定。"
     ),
     source_locale: str = typer.Option("en-US", "--source-locale"),
     target_locale: str = typer.Option("zh-Hans", "--target-locale"),
@@ -86,6 +123,14 @@ def project_init(
     json_key: Optional[str] = typer.Option(None, "--json-key"),
     json_source: Optional[str] = typer.Option(None, "--json-source"),
     json_translation: Optional[str] = typer.Option(None, "--json-translation"),
+    yaml_layout: Optional[str] = typer.Option(None, "--yaml-layout", help="nested / mapping / records / paired / multilingual / mixed"),
+    yaml_records: Optional[str] = typer.Option(None, "--yaml-records", help="例如 dialogues[*]，根数组为 [*]"),
+    yaml_key: Optional[str] = typer.Option(None, "--yaml-key"),
+    yaml_source: Optional[str] = typer.Option(None, "--yaml-source"),
+    yaml_translation: Optional[str] = typer.Option(None, "--yaml-translation"),
+    yaml_context: Optional[List[str]] = typer.Option(None, "--yaml-context"),
+    yaml_from: Optional[str] = typer.Option(None, "--yaml-source-dir"),
+    yaml_to: Optional[str] = typer.Option(None, "--yaml-target-dir"),
     game_version: str = typer.Option("1.0.0", "--game-version"),
 ) -> None:
     """用现有游戏资源验证新项目，生成独立的 TM、工作区和输出路径。"""
@@ -96,6 +141,21 @@ def project_init(
         fields = {"key_field": json_key, "source_field": json_source, "translation_field": json_translation}
         if any(value is not None for value in fields.values()):
             options["paratranz_json"] = {key: value for key, value in fields.items() if value is not None}
+        if any((yaml_layout, yaml_records, yaml_key, yaml_source, yaml_translation, yaml_context, yaml_from, yaml_to)):
+            layout = yaml_layout or ("paired" if yaml_from or yaml_to else "records")
+            settings = {"layout": layout}
+            if yaml_from or yaml_to:
+                settings["mapping"] = {"source_directory": yaml_from, "target_directory": yaml_to}
+            if layout == "multilingual":
+                if yaml_records or yaml_key or yaml_context:
+                    raise ValueError("multilingual YAML accepts language fields, not record options")
+                settings.update(source_field=yaml_source, translation_field=yaml_translation)
+            elif any((yaml_records, yaml_key, yaml_source, yaml_translation, yaml_context)):
+                settings["records"] = {
+                    "path": yaml_records or "[*]", "key": yaml_key or "id", "source": yaml_source or "text",
+                    "translation": yaml_translation, "context": yaml_context or [],
+                }
+            options["yaml"] = settings
         result = initialize_project(
             directory, project_id=project_id, name=name, source=source, adapters=adapter,
             source_locale=source_locale, target_locale=target_locale,
@@ -122,8 +182,8 @@ def scan(
     variant: Optional[str] = typer.Option(None, "--variant"),
 ) -> None:
     loaded = _run_config(config, variant)
-    result = ResourceScanner().scan_configured(loaded.paths.source, loaded.resources.adapters)
-    _echo_json(result.to_dict())
+    inventory = inspect_resources(loaded)
+    _echo_json({**inventory.scan.to_dict(), "resource_coverage": inventory.coverage})
 
 
 @app.command("workspace-init")
@@ -209,7 +269,9 @@ def _tm_validation(loaded) -> dict:
         "validation_rule": load_validation_rule(
             loaded.rules.file, source_locale=loaded.languages.source
         ),
-        "glossary_terms": GlossaryRepository(loaded.glossary.file).load(),
+        "glossary_terms": GlossaryRepository(loaded.glossary.file).load(
+            language_pair=(loaded.languages.source, loaded.languages.target),
+        ),
     }
 
 

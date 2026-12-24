@@ -34,6 +34,7 @@ STATIC_ROOT = Path(__file__).resolve().parent / "static"
 
 # 任务方法名和成功状态来自固定白名单，不能由请求指定方法名。
 _TASK_POSTS = {
+    "/api/quality/evaluate": ("evaluate_quality", HTTPStatus.OK),
     "/api/tm/onboard/preview": ("preview_onboarding", HTTPStatus.OK),
     "/api/tm/onboard/apply": ("apply_onboarding", HTTPStatus.OK),
     "/api/task-profiles": ("save_profile", HTTPStatus.CREATED),
@@ -58,6 +59,7 @@ _POST_ROUTES = {
 
 # 审查提交一次最多 100 条编辑，每条译文可以很长；默认 64 KB 装不下。
 _BODY_LIMITS = {
+    "/api/quality/evaluate": 4 << 20,
     "/api/tm/onboard/preview": 8 << 20,
     "/api/tm/onboard/apply": 8 << 20,
     "/api/review/commit": 1 << 20,

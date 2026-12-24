@@ -597,6 +597,10 @@ class DashboardCollector:
         return {
             "available": bool(metrics or workers or resources),
             "requests": int(metrics.get("requests") or 0),
+            **{key: int(metrics[key]) for key in (
+                "request_limit", "token_limit", "budget_tokens", "estimated_requests", "request_ms",
+                "checkpoint_hits", "stale_input_invalidated",
+            ) if key in metrics},
             "input_tokens": int(metrics.get("input_tokens") or 0),
             "output_tokens": int(metrics.get("output_tokens") or 0),
             "total_tokens": int(metrics.get("input_tokens") or 0)

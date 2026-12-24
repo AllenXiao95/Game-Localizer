@@ -12,11 +12,11 @@ from localizer.adapters.providers.openai_compatible import (
     OpenAICompatibleProvider,
     OpenAICompatibleSettings,
 )
-from localizer.adapters.resources import build_adapter
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMEntry
 from localizer.adapters.storage.glossary import GlossaryRepository, GlossaryTerm
 from localizer.application.batch_orchestrator import (
     BatchOrchestrator,
+    ExecutionBudget,
     JsonCheckpoint,
     UnitResult,
 )
@@ -27,13 +27,13 @@ from localizer.application.local_build import (
     ResourceBuild,
     resolve_run_output,
 )
-from localizer.application.prompt import PromptComposer
+from localizer.application.prompt import PromptComposer, terms_for_units
 from localizer.application.quality_gate import (
     PROVENANCE_THIS_RUN,
     LegacyDebtBaseline,
     QualityGate,
 )
-from localizer.application.scan import ResourceScanner
+from localizer.application.resource_inventory import inspect_resources
 from localizer.application.token_budget import TokenCounter
 from localizer.application.translation_evidence import (
     TranslationEvidenceStore,
@@ -137,7 +137,8 @@ class _Run:
 
         # Reused translations face the same zero-tolerance QA as fresh output.
         self.reused = rebuild.reused if rebuild is not None else {}
-        self.translations = {**plan.translations, **self.reused}
+        # A failed retry must never fall back to a withheld embedded value during rendering.
+        self.translations = {**dict.fromkeys(plan.withheld, ""), **plan.translations, **self.reused}
         self.provenance = dict(plan.provenance)
         self.provenance.update(dict.fromkeys(self.reused, PROVENANCE_THIS_RUN))
         self.units: dict[str, TranslationUnit] = {}
@@ -163,7 +164,7 @@ class _Run:
         reused_paths = []
         for resource in self.plan.resources:
             selected = [
-                (key, unit) for unit in resource.units
+                (key, self.units[key]) for unit in resource.units
                 if (key := unit.stable_identity) in self.units
             ]
             if not selected:
@@ -292,31 +293,46 @@ class ProjectRunner:
     def plan(self) -> TranslationPlan:
         """构建 WebUI 预检与正式执行共同使用的只读翻译计划。"""
         with SQLiteTranslationMemory(self.config.tm.database, read_only=True) as tm:
-            return self._plan_with_tm(tm, self._rules()[0])
+            return self._plan_with_tm(tm, *self._rules())
 
     def plan_for_review(self, tm: SQLiteTranslationMemory) -> Tuple[TranslationPlan, LocalBuildPipeline]:
         """Plan and inspect candidate translations with the same rules and TM snapshot."""
         if tm.path != self.config.tm.database.resolve():
             raise ValueError("translation plan requires the configured project TM")
         rule, terms = self._rules()
-        return self._plan_with_tm(tm, rule), LocalBuildPipeline(validation_rule=rule, glossary_terms=terms)
+        return self._plan_with_tm(tm, rule, terms), LocalBuildPipeline(validation_rule=rule, glossary_terms=terms)
 
-    def _plan_with_tm(self, tm: SQLiteTranslationMemory, validation_rule: ValidationRule) -> TranslationPlan:
-        resources = self._resources()
+    def _plan_with_tm(
+        self, tm: SQLiteTranslationMemory, validation_rule: ValidationRule, terms: Tuple[GlossaryTerm, ...],
+    ) -> TranslationPlan:
+        inventory = inspect_resources(self.config)
+        resources = inventory.resources
         if not resources:
+            missing = inventory.coverage["unrecognized_files"]
+            detail = f" ({len(missing)} unmatched: {', '.join(missing[:5])})" if missing else ""
             raise ValueError(
-                f"no supported resources matched source path: {self.config.paths.source}"
+                f"no supported resources matched source path: {self.config.paths.source}{detail}"
             )
+        prompt = self.config.prompt
+        use_examples = prompt.tm_references == "reviewed"
         return TranslationPlanner(
             tm,
             validation_rule=validation_rule,
             global_exact_match=self.config.tm.global_exact_match,
+            context_policy=self.config.tm.context_policy,
+            review_threshold=self.config.tm.review_threshold,
+            neighbor_context=prompt.neighbor_context == "same_group",
             filter_rules=load_filter_rules(self.config.rules.file),
-        ).build(resources, revision_materials=self._plan_revision_materials())
+            reference_limit=prompt.reference_limit if use_examples else 0,
+            reference_pipeline=LocalBuildPipeline(validation_rule=validation_rule, glossary_terms=terms),
+        ).build(resources, revision_materials=self._plan_revision_materials(), coverage=inventory.coverage)
 
     def _rules(self) -> Tuple[ValidationRule, Tuple[GlossaryTerm, ...]]:
         # Preflight must catch an invalid glossary even though it only uses the validation rule.
-        return self._validation_rule(), GlossaryRepository(self.config.glossary.file).load()
+        languages = self.config.languages
+        return self._validation_rule(), GlossaryRepository(self.config.glossary.file).load(
+            language_pair=(languages.source, languages.target),
+        )
 
     def _validation_rule_for_test(self):
         return self._validation_rule()
@@ -486,6 +502,7 @@ class ProjectRunner:
         resolve_run_output(self.config.paths.output, mode=mode, run_id=run_id)
         rule, terms = self._rules()
         run = _Run(run_id, mode, plan or self.plan(), rebuild, rule, terms)
+        run.plan.require_resolved_reviews()
         counter = self.prepare_translation_runtime() if run.provider_units else None
         groups: list[_ResourceGroup] = []
         if run.provider_units or rebuild is not None:
@@ -521,29 +538,61 @@ class ProjectRunner:
         prompt = self.config.prompt
         template = prompt.template.read_text(encoding="utf-8")
         background = prompt.background.read_text(encoding="utf-8") if prompt.background else ""
-        glossary = "\n".join(f"{term.source} => {term.target}" for term in run.terms)
+        glossary = terms_for_units((unit for _, group in groups for unit in group), run.terms)
         provider = self.config.provider
-        workers = min(provider.concurrency, len(groups))
+        concurrency = min(provider.concurrency, 64)
+        workers = min(concurrency, len(groups))
+        prior = checkpoint.metrics
+        budget = ExecutionBudget(provider.run_request_limit or max(16, run.provider_units * 8),
+                                 provider.run_token_limit, used=int(prior["requests"]),
+                                 charged=int(prior.get("budget_tokens", prior["input_tokens"] + prior["output_tokens"])))
+        checkpoint.metrics.update(request_limit=budget.requests, token_limit=budget.tokens)
+        # Hash only translation inputs, never keys or raw prompt text in the checkpoint.
+        # A user-requested rebuild has its own explicit parent reuse policy.
+        profile = sha256(json.dumps([
+            "prompt-v2", prompt.neighbor_context, template, background, provider.base_url, provider.model, provider.temperature,
+            provider.context_window, provider.max_output_tokens, provider.custom_parameters,
+            str(provider.tokenizer), self.config.rules.file.read_text(encoding="utf-8"),
+            prompt.reference_tokens, prompt.reference_limit, self.config.tm.context_policy,
+        ], sort_keys=True).encode()).hexdigest()
+        inputs = {}
+        for _, units in groups:
+            for unit in units:
+                key = unit.stable_identity
+                material = [profile, key, unit.source_fingerprint, unit.source_locale, unit.target_locale,
+                            unit.context, unit.plural_index, unit.placeholders, unit.metadata.get("gettext_layout"),
+                            [(t.source, t.target) for t in glossary.get(key, ())],
+                            [(r.source, r.translation) for r in run.plan.references.get(key, ())],
+                            run.plan.neighbors.get(key), str(run.plan.decisions.get(key))]
+                inputs[key] = sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+        checkpoint.bind_inputs(inputs)
         queue: SimpleQueue[Optional[ResourceQueueItem]] = SimpleQueue()
         for item in self._ordered_resource_queue(groups, checkpoint=checkpoint, token_counter=counter):
             queue.put(item)
         for _ in range(workers):
             queue.put(None)
-        composer = PromptComposer(template, background, glossary)
+        composer = PromptComposer(
+            template, background, terms=glossary,
+            neighbors=run.plan.neighbors,
+            include_catalog=prompt.neighbor_context == "same_group",
+            references=run.plan.references if prompt.tm_references == "reviewed" else {},
+            reference_limit=prompt.reference_limit, reference_tokens=prompt.reference_tokens,
+        )
 
         def worker(index: int):
-            # Each worker owns a request budget across all the resources it claims.
+            # All workers and in-file lanes draw from one admission budget.
             orchestrator = BatchOrchestrator(
                 self.provider, composer, checkpoint, validation_rule=run.rule,
                 context_window=provider.context_window,
                 max_output_tokens=provider.max_output_tokens,
                 token_counter=counter,
-                max_requests=max(16, (run.provider_units * 8 + workers - 1) // workers),
+                execution_budget=budget,
             )
             completed = {}
             for item in iter(queue.get, None):
                 batch = orchestrator.run(
-                    item.group, resource_path=item.relative_path, worker_id=f"translation-{index}"
+                    item.group, resource_path=item.relative_path, worker_id=f"translation-{index}",
+                    parallelism=concurrency if len(groups) == 1 else 1,
                 )
                 completed[item.original_index] = batch.results
             return completed
@@ -690,35 +739,7 @@ class ProjectRunner:
         return tuple(materials)
 
     def _resources(self) -> Sequence[ResourceBuild]:
-        """Extract only the highest-confidence match. Earlier adapters win ties."""
-        scanner = ResourceScanner()
-        best = {}
-        for configured in self.config.resources.adapters:
-            adapter = build_adapter(
-                configured.type,
-                project_id=self.config.project.id,
-                source_root=self.config.paths.source,
-                source_locale=self.config.languages.source,
-                target_locale=self.config.languages.target,
-                options=configured.options,
-            )
-            scan = scanner.scan(
-                self.config.paths.source,
-                includes=configured.include,
-                excludes=configured.exclude,
-            )
-            for resource in scan.resources:
-                path = resource.absolute_path
-                confidence = adapter.probe(path)
-                if confidence <= 0:
-                    continue
-                if path not in best or confidence > best[path][0]:
-                    best[path] = confidence, adapter
-
-        return tuple(
-            ResourceBuild(adapter, path, tuple(adapter.extract(path)))
-            for path, (_, adapter) in sorted(best.items(), key=lambda item: str(item[0]))
-        )
+        return inspect_resources(self.config).resources
 
     def _manifest_metadata(
         self,

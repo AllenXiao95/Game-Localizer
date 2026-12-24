@@ -20,6 +20,7 @@ _ASSETS = {
     _WORKFLOW_MARKER: (
         "workflow-ux.js", "workflow-locale-bridge.js", "workflow-publish-ux.js", "tm-onboarding.js",
         "project-config.js",
+        "quality-eval.js",
     ),
 }
 
