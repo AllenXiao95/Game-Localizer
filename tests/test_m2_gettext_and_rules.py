@@ -76,7 +76,7 @@ class GettextAdapterTests(unittest.TestCase):
             units = list(adapter.extract(source))
             self.assertEqual("bonusXp/description", units[0].logical_key)
             self.assertEqual("Привет %(name)s", units[0].source_text)
-            self.assertEqual("", units[0].translation)
+            self.assertIsNone(units[0].translation)
             units[0] = units[0].__class__(
                 **{**units[0].__dict__, "translation": "你好 %(name)s"}
             )

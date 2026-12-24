@@ -38,6 +38,74 @@ class QualityTests(unittest.TestCase):
                 self.assertTrue({"case_id", "assertion", "passed", "severity", "code", "message", "evidence"}
                                 <= result["checks"][0].keys())
 
+    def test_structured_placeholders_guard_outer_fields_styles_and_multiplicity(self):
+        for syntax, source, good, damaged in (
+            ("icu", "Value {amount, number}", "数值 {amount, number}",
+             ["数值", "数值 {price, number}", "{amount}", "{amount, date}", "{amount, number} {amount, number}"]),
+            ("icu", "{n,number,::currency/USD} on {d, date, short}",
+             "{d, date, short} 的 {n,number,::currency/USD}",
+             ["{d, date, long} 的 {n,number,::currency/USD}", "{d, date, short} 的 {n,number,::currency/EUR}"]),
+            ("python", "{amount:{width}}", "数值 {amount:{width}}",
+             ["{price:{width}}", "{amount:{height}}", "{width}", "{amount} {width}"]),
+            ("python", "{{label}} {item[0].name!r:>{w}.{p}} {v:,.2f}",
+             "{v:,.2f} {{标签}} {item[0].name!r:>{w}.{p}}",
+             ["{v:,.2f} {item[0].name!s:>{w}.{p}}", "{v:,.2f} {item[0].name!r:>{p}.{w}}"]),
+        ):
+            for mode in (syntax, "auto"):
+                c = case("placeholder_integrity", source, syntax=mode)
+                before = evaluate([c], [candidate(c, good)], suite="locked")
+                self.assertTrue(before["gate_passed"], (mode, source))
+                for text in damaged:
+                    with self.subTest(mode=mode, text=text):
+                        result = evaluate([c], [candidate(c, text)], baseline=before, suite="locked")
+                        self.assertFalse(result["gate_passed"])
+                        self.assertEqual(1, len(result["comparison"]["regressions"]))
+                        self.assertTrue(result["checks"][0]["blocking"])
+
+    def test_escape_order_and_unsupported_format_boundaries(self):
+        for syntax, raw, text, ok in (
+            ("auto", "%1$s {n,number} {v:{w}}", "{v:{w}} {n,number} %1$s", True),
+            ("auto", "%1$s {n,number} {v:{w}}", "{v:{w}} {n,number}", False),
+            ("python", "{{{x}}}", "{{{y}}}", False),
+            ("python", "{{literal}}", "{{译文}}", True),
+            ("python", "{:d} {!s}", "{!s} {:d}", False),
+            ("python", "{a:{}} {b:{}}", "{b:{}} {a:{}}", False),
+            ("icu", "Don't '{x}' and {n, number}", "请勿 '{y}' {n, number}", True),
+            ("icu", "''{n,number}''", "文本", False),
+        ):
+            with self.subTest(syntax=syntax, raw=raw):
+                c = case("placeholder_integrity", raw, syntax=syntax)
+                self.assertEqual(ok, evaluate([c], [candidate(c, text)])["gate_passed"])
+        for syntax, raw in (("icu", "{n, plural, one {#} other {#}}"), ("icu", "{x,unknown}"),
+                            ("icu", "{x,number,}"), ("python", "{x:{w:{d}}}"),
+                            ("python", "{x!z}"), ("python", "{x:{w}"), ("auto", "{x,number")):
+            for source, text in ((raw, "plain"), ("plain", raw), (raw, raw)):
+                with self.subTest(source=source, text=text):
+                    c = case("placeholder_integrity", source, severity="report", syntax=syntax)
+                    report = evaluate([c], [candidate(c, text)])
+                    self.assertFalse(report["gate_passed"])
+                    self.assertTrue(report["checks"][0]["code"].startswith("unsupported_"))
+                    self.assertEqual("source" if source == raw else "candidate",
+                                     report["checks"][0]["evidence"]["side"])
+
+    def test_field_mutations_are_detected_independently_of_language_and_position(self):
+        for syntax, field in (("icu", "{0, time, HH:mm}"), ("icu", "{数量,number,#,##0.00}"),
+                              ("python", "{value!s:>{width}}"), ("python", "{items[2]:.{digits}f}")):
+            for mode in (syntax, "auto"):
+                c = case("placeholder_integrity", f"⚑ {field} / {field} {{id}}", syntax=mode)
+                for count in (0, 1, 2, 3):
+                    with self.subTest(field=field, mode=mode, count=count):
+                        translated = "{id} 説明 " + field * count
+                        result = evaluate([c], [candidate(c, translated)])
+                        self.assertEqual(count == 2, result["gate_passed"])
+
+    def test_structured_fields_respect_order_and_preserve_complete_evidence(self):
+        source = "{n,number} {v:{width}}"
+        c = case("placeholder_integrity", source, allow_reorder=False)
+        result = evaluate([c], [candidate(c, "{v:{width}} {n,number}")])
+        self.assertEqual("placeholder_order", result["checks"][0]["code"])
+        self.assertEqual(["{n,number}", "{v:{width}}"], result["checks"][0]["evidence"]["expected"])
+
     def test_protocol_requires_the_entire_sequence_and_terminal(self):
         c = case("protocol_complete", expected_items=2, terminator="---END---")
         ok = "[1] 一\n[2] 二\n---END---"

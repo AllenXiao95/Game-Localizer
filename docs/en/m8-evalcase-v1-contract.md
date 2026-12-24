@@ -342,12 +342,20 @@ Use consistent currency and pricing. Missing measurements leave the correspondin
 | Check | Local behavior |
 | --- | --- |
 | `protocol_complete` | Parse `raw_response` as consecutive lines beginning with `[1]`. If specified, `terminator` must appear alone on the final line. |
-| `placeholder_integrity` | Compare identity and count. Unnumbered printf arguments and anonymous braces retain order. Declare custom literals in `params.tokens`. Detected complex ICU branches fail as unsupported. |
+| `placeholder_integrity` | Compare complete fields and their counts. Unnumbered printf arguments and anonymous Python fields retain order. Declare custom literals in `params.tokens`. |
 | `number_fidelity` | Compare numeric literals and counts including signs, common decimal separators and percent signs. |
 | `required_tokens` and `forbidden_renderings` | Specify required or forbidden literals in `params.tokens`. Required literals can also come from `required_tokens`. |
 | `max_chars` | Check a positive `params.limit` in Unicode code points. Pixel width in the game requires a separate check. |
 
 Baseline fingerprints cover case content, assertion order and suite. Reordering case lines is allowed. Protocol, placeholders and hard assertions must pass. Each new failure is tracked by case and assertion, so an unrelated fix cannot offset it. Reference matches and human preferences remain separate. The CLI exits with `0` on success, `1` for a failed gate and `2` for invalid arguments. Passing these checks cannot establish semantic accuracy, approve a build or modify formal TM.
+
+### Format fields in offline evaluations
+
+- `python` treats `{value!r:>{width}}` as one field, including the conversion and one level of dynamic format parameters. Renaming a width, precision or outer field fails the check. Use `{{` and `}}` for literal braces. Parsing never evaluates a field.
+- `icu` supports simple arguments and the types `number`, `date`, `time`, `spellout`, `ordinal` and `duration`. The check compares the original spelling of the name, type and style, including internal whitespace. Select `icu` explicitly for apostrophe-quoted braces. Branching messages and unknown types fail as unsupported.
+- `auto` recognizes mixed printf, Python and typed ICU fields. It uses Python double-brace escaping. Prefer an explicit syntax when known. Incomplete or unsupported patterns block the check. The `evidence.side` field identifies the `source` or `candidate` that failed parsing.
+
+Recompute both the baseline and the candidate with the same evaluator when revisiting older reports. Earlier versions could miss typed ICU arguments or outer Python fields.
 
 ## Optional semantic review
 

@@ -307,12 +307,20 @@ localizer quality-eval --cases cases.jsonl --candidates next.jsonl --suite dev -
 | 检查 | 本地判据 |
 | --- | --- |
 | `protocol_complete` | 使用 `raw_response`，从 `[1]` 开始逐行连续编号。设 `terminator` 时必须独占最后一行。 |
-| `placeholder_integrity` | 比对标记身份和次数。无编号的 printf 参数与匿名花括号保留顺序。自定义标记用 `params.tokens` 声明。复杂 ICU 分支不支持，检测到时报告失败。 |
+| `placeholder_integrity` | 逐个比对完整字段及出现次数。无编号的 printf 参数和 Python 匿名字段保留顺序。自定义标记用 `params.tokens` 声明。 |
 | `number_fidelity` | 比对数字字面量与次数，含正负号、常见小数分隔符和百分号。 |
 | `required_tokens`、`forbidden_renderings` | 通过 `params.tokens` 声明必需或禁用的字面量。必需项也可放在 `required_tokens`。 |
 | `max_chars` | 按 Unicode 码位数检查正整数 `params.limit`，不测量游戏内像素宽度。 |
 
 比较基线时检查用例内容、断言顺序和评测集指纹，允许调整用例行顺序。协议、占位符和硬性检查必须全部通过。新增失败按用例和断言逐项统计，修复其他项不能抵消。参考译文一致率和人工偏好独立展示。退出码 `0` 表示通过，`1` 表示未通过，参数错误返回 `2`。这些检查无法证明语义准确，也不会自动批准构建或改动正式 TM。
+
+### 格式字段的评测边界
+
+- `python` 将 `{value!r:>{width}}` 视为一个完整字段，保留转换标记和一层动态格式参数。宽度、精度或外层字段改名均会失败。`{{` 和 `}}` 表示字面花括号。检查时只解析语法，不求值。
+- `icu` 支持简单参数，以及 `number`、`date`、`time`、`spellout`、`ordinal`、`duration` 参数。字段的名称、类型和样式按原样比较，包括内部空白。显式选择 `icu` 可处理用单引号转义的花括号。分支消息和未知类型会报告不支持。
+- `auto` 可混用 printf、Python 字段和带类型的 ICU 参数。它沿用 Python 的双花括号转义。已知语法时优先显式指定。格式不完整或不支持时，检查阻断通过，`evidence.side` 标明问题来自 `source` 还是 `candidate`。
+
+复验旧报告时请用当前版本同时重算基线和候选。旧版可能漏掉带类型的 ICU 参数或 Python 外层字段。
 
 ## 可选语义复核
 

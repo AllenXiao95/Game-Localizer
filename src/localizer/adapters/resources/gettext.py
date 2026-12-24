@@ -75,8 +75,10 @@ class GettextAdapter:
             if "fuzzy" in entry.flags:
                 metadata["embedded_review_blocker"] = "fuzzy_translation"
             for plural_index, msgid, msgstr in self._forms(entry):
+                # In a keyed catalog msgstr is the source. None leaves that form
+                # untouched on render, while an explicit "" still clears it.
                 source_text, translation = (
-                    (msgstr, "") if self.layout == "keyed_source" else (msgid, msgstr)
+                    (msgstr, None) if self.layout == "keyed_source" else (msgid, msgstr)
                 )
                 if not source_text.strip():
                     if self.empty_source == "error":
@@ -193,7 +195,7 @@ class GettextAdapter:
         relative_path: str,
         logical_key: str,
         source_text: str,
-        translation: str,
+        translation: Optional[str],
         context: str,
         plural_index: int,
         metadata: dict,

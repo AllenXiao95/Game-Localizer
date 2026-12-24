@@ -32,6 +32,19 @@ class QualityAPI(unittest.TestCase):
         self.start(False)
         self.post(405)
 
+    def test_locked_baseline_flags_outer_field_mutations_without_opening_tm(self):
+        self.start()
+        for syntax, source, text in (("icu", "{amount, number}", "数值"),
+                                     ("python", "{amount:{width}}", "{price:{width}}")):
+            with self.subTest(syntax=syntax):
+                c = case("placeholder_integrity", source, syntax=syntax)
+                baseline = self.post(suite="locked", cases=[c], candidates=[candidate(c, source)])
+                self.assertTrue(baseline["gate_passed"])
+                result = self.post(suite="locked", cases=[c], candidates=[candidate(c, text)], baseline=baseline)
+                self.assertFalse(result["gate_passed"])
+                self.assertEqual(1, len(result["comparison"]["regressions"]))
+        self.assertFalse(self.tm.exists())
+
     def test_review_uses_project_threshold_without_relaxing_hard_checks(self):
         self.start()
         c = case("number_fidelity", "Item 12")

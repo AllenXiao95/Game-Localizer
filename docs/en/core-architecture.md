@@ -194,6 +194,8 @@ The offline suite for [issue #35](https://github.com/AllenXiao95/Game-Localizer/
 | ParaTranz JSON | Record key within a file | Compare the complete objects, including missing fields, nulls and custom attributes |
 | Paradox YML | Key within a file | Allow a new locale header and translated value. Preserve comments, versions, indentation, blank lines and line endings |
 
+In keyed Gettext catalogs (`layout: keyed_source`), `msgstr` holds the source. Extraction sets `translation` to `None` for each singular or plural form. A direct `render` preserves a form when it is omitted or its translation remains `None`. Passing an explicit empty string clears that form. Standard catalogs still read translations from `msgstr`. Normal builds still check empty translations for all in-scope units.
+
 All four fixtures follow the same steps. Duplicate input coordinates and duplicate edits must fail. Entries omitted by a filter must retain their original values.
 
 ```text

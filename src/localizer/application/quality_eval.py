@@ -9,6 +9,7 @@ from collections import Counter
 from typing import Any
 
 from localizer.application import semantic_eval
+from localizer.application.eval_placeholders import UnsupportedPlaceholder, placeholders
 from localizer.application.review_confidence import DEFAULT_THRESHOLD, threshold
 
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)+")
@@ -20,8 +21,6 @@ _PARAMS = {
     "forbidden_renderings": {"tokens"}, "required_tokens": {"tokens"},
 }
 _METRICS = ("input_tokens", "output_tokens", "requests", "retries", "latency_ms", "edit_ms", "cost")
-_PRINTF = re.compile(r"%%|%(?:\([^)]+\)|\d+\$)?[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|ll|[hlLzjt])?[diuoxXfFeEgGcsarAp]")
-_BRACE = re.compile(r"{{|}}|{(?:[\w.\[\]-]+)?(?:![rsa])?(?::[^{}]*)?}")
 _NUMBERS = re.compile(r"[+\-−]?\d+(?:[.,]\d+)*%?")
 _REQUIRED = {"schema_version", "id", "source_locale", "target_locale", "domain", "source", "assertions", "provenance"}
 _OPTIONAL = {"context", "required_tokens", "references", "difficulty", "tags"}
@@ -104,17 +103,6 @@ def _protocol(raw, options):
     return "", {}
 
 
-def _placeholders(text, syntax, literals):
-    if syntax == "custom":
-        return re.findall("|".join(map(re.escape, sorted(literals, key=len, reverse=True))), text)
-    matches = []
-    if syntax in ("auto", "printf"):
-        matches.extend((m.start(), m[0]) for m in _PRINTF.finditer(text) if m[0] != "%%")
-    if syntax in ("auto", "python", "icu"):
-        matches.extend((m.start(), m[0]) for m in _BRACE.finditer(text) if m[0] not in ("{{", "}}"))
-    return [token for _, token in sorted(matches)]
-
-
 def _compare(expected, actual, ordered):
     before, after = Counter(expected), Counter(actual)
     if before != after:
@@ -144,11 +132,14 @@ def _assertion(case, candidate, name, opts):
         code = "" if Counter(a) == Counter(b) else "number_mismatch"
     else:
         syntax = opts.get("syntax", "auto")
-        if syntax in ("auto", "icu") and any(re.search(r"{[^{}]*,\s*(plural|select|selectordinal)\b", s)
-                                                for s in (source, text)):
-            return "unsupported_icu_pattern", {}
-        a, b = (_placeholders(s, syntax, tokens) for s in (source, text))
-        positional = any(t == "{}" or (t.startswith("%") and not re.match(r"%(?:\(|\d+\$)", t)) for t in a)
+        try:
+            a, positional = placeholders(source, syntax, tokens)
+        except UnsupportedPlaceholder as error:
+            return str(error), {"syntax": syntax, "side": "source"}
+        try:
+            b, _ = placeholders(text, syntax, tokens)
+        except UnsupportedPlaceholder as error:
+            return str(error), {"syntax": syntax, "side": "candidate"}
         code = _compare(a, b, positional or not opts.get("allow_reorder", True))
     return code, {"expected": a[:24], "actual": b[:24]}
 
@@ -183,7 +174,7 @@ def _score(cases, rows):
             name = assertion["name"]
             code, evidence = _assertion(case, candidate, name, assertion.get("params", {}))
             hard = (assertion["severity"] == "hard" or name in ("protocol_complete", "placeholder_integrity")
-                    or code in ("empty_translation", "unsupported_icu_pattern"))
+                    or code == "empty_translation")
             if code and hard:
                 hard_cases.add(key)
             checks.append(dict(case_id=key, assertion=name, index=index, passed=not code,
