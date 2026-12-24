@@ -107,6 +107,50 @@ class ResourceContract(unittest.TestCase):
             with self.subTest(fmt=fmt), TemporaryDirectory() as folder:
                 self.verify(Path(folder), fmt)
 
+    def test_keyed_gettext_full_and_sparse_updates_preserve_unset_forms(self):
+        for fmt in ("po", "mo"):
+            with self.subTest(fmt=fmt), TemporaryDirectory() as folder:
+                root = Path(folder)
+                path = root / ("catalog." + fmt)
+                catalog = polib.POFile()
+                catalog.metadata = {"Content-Type": "text/plain; charset=UTF-8",
+                                    "Plural-Forms": "nplurals=2; plural=(n != 1);"}
+                catalog.append(polib.POEntry(msgctxt="verb", msgid="open", msgstr="Launch"))
+                catalog.append(polib.POEntry(msgctxt="state", msgid="open", msgstr="Available"))
+                catalog.append(polib.POEntry(msgid="slot", msgid_plural="slots",
+                                             msgstr_plural={0: "One slot", 1: "Several slots"}))
+                (catalog.save if fmt == "po" else catalog.save_as_mofile)(str(path))
+                original = path.read_bytes()
+                reader = adapter("gettext", root, layout="keyed_source")
+                units = reader.extract(path)
+                self.assertEqual(4, len(units))
+                expected = {u.stable_identity: u.source_text for u in units}
+                self.assertEqual({"Launch", "Available", "One slot", "Several slots"}, set(expected.values()))
+                for change in (None, "Launch", "Several slots"):
+                    for sparse in (False, True):
+                        with self.subTest(change=change, sparse=sparse):
+                            batch = [replace(u, translation="更新") if u.source_text == change else u
+                                     for u in units if not sparse or u.source_text == change]
+                            target = root / "out" / path.name
+                            self.assertTrue(reader.render(batch, path, target).validation.valid)
+                            after = adapter("gettext", target.parent, layout="keyed_source").extract(target)
+                            self.assertEqual({k: "更新" if v == change else v for k, v in expected.items()},
+                                             {u.stable_identity: u.source_text for u in after})
+                            self.assertEqual(original, path.read_bytes())
+
+                # A caller can still explicitly clear a field, independently of the unset state.
+                for layout in ("standard", "keyed_source"):
+                    writer = adapter("gettext", root, layout=layout)
+                    batch = [replace(u, translation="") if u.context == "verb" or u.plural_index == 1 else u
+                             for u in writer.extract(path)]
+                    dest = root / layout / path.name
+                    writer.render(batch, path, dest)
+                    saved = (polib.pofile if fmt == "po" else polib.mofile)(str(dest))
+                    self.assertEqual({"verb": "", "state": "Available"},
+                                     {e.msgctxt: e.msgstr for e in saved if e.msgctxt})
+                    plural = next(e for e in saved if e.msgid_plural)
+                    self.assertEqual({0: "One slot", 1: ""}, {int(k): v for k, v in plural.msgstr_plural.items()})
+
     def test_duplicate_coordinate_rejected_before_it_can_overwrite_another_unit(self):
         for fmt in self.formats:
             with self.subTest(fmt=fmt), TemporaryDirectory() as folder:
