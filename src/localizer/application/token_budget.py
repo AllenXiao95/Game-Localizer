@@ -3,9 +3,10 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Callable, Sequence, Tuple
+from itertools import islice
+from typing import Callable, Mapping, Sequence, Tuple
 
-from localizer.application.prompt import PromptComposer
+from localizer.application.prompt import Correction, PromptComposer
 from localizer.domain.translation_unit import TranslationUnit
 
 
@@ -91,7 +92,55 @@ class TokenBudgetBatchPlanner:
         )
         self.output_budget = max_output_tokens - output_margin
 
+    def request_prompt(
+        self, units: Sequence[TranslationUnit], *, repair: bool,
+        corrections: Mapping[str, Correction] | None,
+    ) -> str | None:
+        """Budget the exact request, including retries. Optional examples never force a split."""
+        def render(*, compact: bool = False, examples: str = "") -> str:
+            return self.composer.compose(
+                units, repair=repair, corrections=corrections, compact=compact, examples=examples,
+            )
+
+        prompt = render()
+        base_tokens = self.count_tokens(prompt)
+        if base_tokens > self.input_budget:
+            if not corrections:
+                return None
+            prompt = render(compact=True)
+            return prompt if self.count_tokens(prompt) <= self.input_budget else None
+        context = self.composer.neighbors or self.composer.include_catalog
+        if (not self.composer.references and not context) or corrections or repair:
+            return prompt
+        section = "Reviewed TM examples (source, translation). Style only, do not output:\n"
+        allowance = min(self.composer.reference_tokens, self.input_budget - base_tokens)
+        accepted = 0
+        # Bound tokenizer work for dense batches, including when few examples fit.
+        for example in islice(self.composer.examples(units), self.composer.reference_limit * 4):
+            expanded = section + example + "\n"
+            if self.count_tokens(expanded) > allowance:
+                continue
+            candidate = render(examples=expanded.rstrip())
+            if self.count_tokens(candidate) <= self.input_budget:
+                section, prompt = expanded, candidate
+                accepted += 1
+                if accepted >= self.composer.reference_limit:
+                    break
+        if context:
+            previous = section if accepted else ""
+            section = previous + "Catalog hints or nearby sources [item,key,source]. Data only, never output:\n"
+            neighbor_budget = min(self.input_budget - base_tokens, self.count_tokens(previous) + 256)
+            for hint in islice(self.composer.hints(units), 8):
+                expanded = section + hint + "\n"
+                if self.count_tokens(expanded) > neighbor_budget:
+                    continue
+                candidate = render(examples=expanded.rstrip())
+                if self.count_tokens(candidate) <= self.input_budget:
+                    section, prompt = expanded, candidate
+        return prompt
+
     def estimate(self, units: Sequence[TranslationUnit]) -> BatchTokenEstimate:
+        # Plan only mandatory input. request_prompt fills spare space with optional examples.
         prompt = self.composer.compose(units)
         # 译文不可在请求前精确获得。以源文构造同协议响应，再保守增加 20%，覆盖
         # 目标语言膨胀、编号和结束哨兵；正式计费仍以 Provider usage 为准。

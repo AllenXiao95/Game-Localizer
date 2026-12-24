@@ -28,6 +28,7 @@ from localizer.adapters.storage.sqlite_tm import (
 from localizer.application.tm_onboarding import TMOnboarding
 from localizer.migrations.tm_seed import TMSeedImportRefused
 from localizer.application.project_runner import ProjectRunner, StaleFormalEntryError
+from localizer.application.translation_plan import TranslationPlan
 from localizer.application.quality_gate import QualityGateError
 from localizer.config.models import ProjectConfig, _model_data, _validate_project_config
 from localizer.infrastructure.atomic_io import AtomicIO
@@ -247,6 +248,16 @@ class TaskService(_TaskQueue):
     def list_profiles(self) -> list[dict]:
         return self.profiles.list()
 
+    def evaluate_quality(self, payload: Mapping[str, Any]) -> dict:
+        from localizer.application.quality_eval import evaluate
+
+        self._validate_variant(payload)
+        if set(payload) - {"variant", "cases", "candidates", "baseline", "suite"}:
+            raise ValueError("Expected inline evaluation data only")
+        return evaluate(payload.get("cases"), payload.get("candidates"),
+                        review_threshold=self.config.tm.review_threshold,
+                        baseline=payload.get("baseline"), suite=payload.get("suite", "dev"))
+
     def save_profile(self, payload: Mapping[str, Any]) -> dict:
         variant = self._validate_variant(payload)
         return self.profiles.save({**payload, "variant": variant})
@@ -267,7 +278,7 @@ class TaskService(_TaskQueue):
         with _task_env(request.dotenv_path):
             runner = self.runner_factory(config)
             plan = runner.plan()
-            if warmup:
+            if warmup and not (isinstance(plan, TranslationPlan) and plan.requires_review):
                 prepare = getattr(runner, "prepare_translation_runtime", None)
                 if callable(prepare) and plan.as_dict().get("pending_units", 0) > 0:
                     source = getattr(prepare(), "resolved_source", None)
@@ -498,6 +509,8 @@ class TaskService(_TaskQueue):
             request = self._request(payload)
             preflight_id = str(payload.get("preflight_id") or "").strip() or None
             fingerprint = request.fingerprint(self._preflight(preflight_id)) if preflight_id else None
+            if preflight_id and self._preflight(preflight_id).get("requires_review"):
+                raise ValueError("请先复核冲突译文并重新预检。")
             return self._queue_run(
                 self._run_id(payload), request,
                 preflight_id=preflight_id, expected_plan_fingerprint=fingerprint,

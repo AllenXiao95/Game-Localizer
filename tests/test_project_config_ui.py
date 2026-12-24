@@ -81,6 +81,18 @@ class ProjectConfigurationTests(unittest.TestCase):
         preview = self.call("/validate", payload)
         return self.call("/save", dict(payload, preview_id=preview["preview_id"]))
 
+    def test_review_threshold_is_strict_and_can_be_saved_at_both_extremes(self):
+        self.start()
+        current = self.call()
+        key = "tm.review_threshold"
+        self.assertEqual(80, current["fields"][key])
+        for invalid in (-1, 101, True, 0.5, "80", None):
+            self.call("/validate", dict(revision=current["revision"], changes={key: invalid}), 400)
+        for cutoff in (0, 100):
+            saved = self.save({key: cutoff})
+            self.assertEqual(cutoff, self.call()["fields"][key])
+            self.assertEqual(cutoff, saved["plan"]["reuse_analysis"]["review"]["threshold"])
+
     def test_preview_and_save_preserve_source_tm_yaml_and_credentials(self):
         server = self.start()
         before = self.path.read_bytes()
@@ -157,6 +169,43 @@ class ProjectConfigurationTests(unittest.TestCase):
         self.assertEqual({"live": "../live", "test": "../update"}, yaml.safe_load(self.path.read_bytes())["paths"]["sources"])
         self.assertEqual(original, tm.read_bytes())
         self.assertEqual(2, server.task_services["test"].preview_onboarding({"variant": "test"})["plan"]["tm_hits"])
+
+    def test_reviewed_examples_are_opt_in_and_never_resolve_a_pending_entry(self):
+        resource = self.source / "menu.json"
+        resource.write_text(json.dumps([
+            {"key": "repair", "original": "Repair your vehicle", "translation": "修理你的战车"},
+            {"key": "customize", "original": "Customize your vehicle", "context": "Garage", "translation": ""},
+        ]), encoding="utf-8")
+        service = self.start().tasks
+        initial = service.preview_onboarding({})
+        service.apply_onboarding({"fingerprint": initial["fingerprint"], "accepted_by": "qa"})
+        values = self.call()
+        self.assertEqual("disabled", values["fields"]["prompt.tm_references"])
+        for key, value in (("tm_references", "all"), ("reference_limit", 9), ("reference_tokens", 0),
+                           ("reference_tokens", True), ("reference_tokens", 2049)):
+            self.call("/validate", dict(revision=values["revision"], changes={"prompt." + key: value}), 400)
+        saved = self.save({"provider.base_url": "https://translate.example/v1", "provider.model": "test",
+                           "prompt.tm_references": "reviewed", "prompt.reference_limit": 2,
+                           "prompt.reference_tokens": 256})
+        self.assertEqual((1, 1), (saved["plan"]["tm_hits"], saved["plan"]["pending"]))
+        self.assertNotIn("修理你的战车", json.dumps(saved, ensure_ascii=False))
+        settings = load_project_config(self.path).prompt
+        self.assertEqual(("reviewed", 2, 256), (settings.tm_references, settings.reference_limit,
+                                              settings.reference_tokens))
+        with patch.object(OpenAICompatibleProvider, "translate", autospec=True,
+                          return_value=ProviderResponse("[1] 自定义你的战车\n---END---")) as translate:
+            request = dict(version="1.0.0", mode="preview", source_path=str(self.source))
+            preflight = service.preflight(request)
+            translate.assert_not_called()
+            job = service.submit(dict(request, preflight_id=preflight["preflight_id"], run_id="examples"))
+            service._executor.submit(lambda: None).result(timeout=20)
+            final = service.task(job["task_id"])
+            self.assertEqual("completed", final["status"], final["error"])
+            translate.assert_called_once()
+            _, prompt, units = translate.call_args.args
+            self.assertIn("Garage", prompt)
+            self.assertIn("修理你的战车", prompt)
+            self.assertEqual(["customize"], [unit.logical_key for unit in units])
 
     def test_next_queued_preview_uses_saved_provider_for_only_the_gap(self):
         resource = self.source / "menu.json"

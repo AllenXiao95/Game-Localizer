@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -15,7 +16,7 @@ from localizer.adapters.providers.openai_compatible import (
     ReadTimeoutError,
     TransientProviderError,
 )
-from localizer.application.prompt import PromptComposer
+from localizer.application.prompt import Correction, PromptComposer
 from localizer.application.token_budget import (
     TokenBudgetBatchPlanner,
     TokenCounter,
@@ -73,6 +74,34 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+class ExecutionBudget:
+    """Reserve before submission, including splits, transport retries and QA retries."""
+    def __init__(self, requests, tokens, *, used=0, charged=0):
+        self.requests, self.tokens = requests, tokens
+        self.used, self.charged, self.reserved = used, charged, 0
+        self.condition = threading.Condition()
+
+    def reserve(self, upper):
+        with self.condition:
+            while True:
+                if self.used >= self.requests:
+                    raise BudgetExceeded(f"request limit reached: {self.requests}")
+                if self.charged + upper > self.tokens:
+                    raise BudgetExceeded(f"insufficient token budget for request: {self.tokens}")
+                if self.charged + self.reserved + upper <= self.tokens:
+                    self.used += 1
+                    self.reserved += upper
+                    return
+                self.condition.wait()
+
+    def settle(self, upper, debit):
+        with self.condition:
+            self.reserved -= upper
+            self.charged += debit
+            self.condition.notify_all()
+            return self.charged > self.tokens
+
+
 @dataclass(frozen=True)
 class UnitResult:
     stable_identity: str
@@ -123,6 +152,7 @@ class JsonCheckpoint:
             raise ValueError("checkpoint root must be an object")
         self.units: Dict[str, dict] = dict(raw.get("units", {}))
         self.unit_fingerprints: Dict[str, str] = dict(raw.get("unit_fingerprints", {}))
+        self.input_fingerprints = dict(raw.get("input_fingerprints", {}))
         self.batches: List[dict] = list(raw.get("batches", []))
         self.metrics: Dict[str, object] = {
             "requests": 0,
@@ -144,6 +174,21 @@ class JsonCheckpoint:
                 value = item.get("translation")
                 return value if isinstance(value, str) else None
             return None
+
+    def add_metrics(self, **amounts):
+        with self._lock:
+            for name, value in amounts.items():
+                self.metrics[name] = int(self.metrics.get(name, 0)) + value
+
+    def bind_inputs(self, inputs: Mapping[str, str]) -> None:
+        """Bind successful same-run results to their effective translation settings."""
+        with self._lock:
+            for key, digest in inputs.items():
+                if self.succeeded(key) is not None and self.input_fingerprints.get(key) != digest:
+                    self.units[key] = dict(state="stale_input", translation=None, issues=[])
+                    self.add_metrics(stale_input_invalidated=1)
+                self.input_fingerprints[key] = digest
+            self._flush(force=True)
 
     def batch_summary(self) -> Dict[str, int]:
         """Count planned batch sizes, including old events with identities only."""
@@ -271,6 +316,7 @@ class JsonCheckpoint:
         resource_path: str = "",
         worker_id: str = "translation-0",
         request_delta: int = 0,
+        reserved_tokens: int = 0,
         input_tokens: int = 0,
         output_tokens: int = 0,
     ) -> None:
@@ -293,6 +339,11 @@ class JsonCheckpoint:
             if state == "planned":
                 event["identities"] = list(identities)
             self.batches.append(event)
+            if reserved_tokens:
+                # The provider may receive this request before we ever see its response.
+                # Persist a conservative charge together with the submission counter.
+                self.metrics.setdefault("budget_tokens", int(self.metrics["input_tokens"]) + int(self.metrics["output_tokens"]))
+                self.add_metrics(budget_tokens=reserved_tokens, estimated_requests=1)
             for field, delta in (("requests", request_delta), *usage.items()):
                 self.metrics[field] = int(self.metrics.get(field, 0)) + delta
             batch = {"batch_id": batch_id, "batch_state": state}
@@ -312,7 +363,13 @@ class JsonCheckpoint:
                     resource["requests"] = int(resource.get("requests") or 0) + 1
                 for field, delta in usage.items():
                     resource[field] = int(resource.get(field) or 0) + delta
-            self._flush(force=state in _DURABLE_BATCH_STATES)
+            self._flush(force=bool(reserved_tokens) or state in _DURABLE_BATCH_STATES)
+            if reserved_tokens and self._pending_flush:
+                self.add_metrics(requests=-request_delta, budget_tokens=-reserved_tokens, estimated_requests=-1)
+                if resource_path:
+                    resource["requests"] -= 1
+                event.update(state="retryable", reason="checkpoint reservation failed")
+                raise AtomicWriteError("Cannot persist request budget before provider submission")
 
     def _update_worker(self, worker_id: str, path: str, state: str, now: str, **batch) -> None:
         # Replace stale batch fields under the caller's lock. Each caller
@@ -431,6 +488,7 @@ class JsonCheckpoint:
                     "schema_version": 3,
                     "units": self.units,
                     "unit_fingerprints": self.unit_fingerprints,
+                    "input_fingerprints": self.input_fingerprints,
                     "batches": self.batches,
                     "metrics": self.metrics,
                     "workers": self.workers,
@@ -501,6 +559,7 @@ class BatchOrchestrator:
         # 同时最坏情况的请求总数仍受 max_requests 约束。
         max_timeout_splits: int = 8,
         max_total_tokens: int = 1_000_000,
+        execution_budget: Optional[ExecutionBudget] = None,
         context_window: int = 32_000,
         max_output_tokens: int = 4_096,
         token_counter: TokenCounter = conservative_token_count,
@@ -523,6 +582,9 @@ class BatchOrchestrator:
             raise ValueError("max_timeout_splits must not be negative")
         self.max_timeout_splits = max_timeout_splits
         self.max_total_tokens = max_total_tokens
+        self.budget = execution_budget or ExecutionBudget(max_requests, max_total_tokens)
+        self._batch_worker = threading.local()
+        self._usage_lock = threading.Lock()
         self.batch_planner = TokenBudgetBatchPlanner(
             composer,
             context_window=context_window,
@@ -537,7 +599,10 @@ class BatchOrchestrator:
     def _placeholder_rule_for(self, adapter_id: str) -> PlaceholderRule:
         rule = self._placeholder_rules.get(adapter_id)
         if rule is None:
-            rule = PlaceholderRule.for_adapter(adapter_id)
+            # Protect literal protocol markers as data using the same lossless map as game tokens.
+            rule = PlaceholderRule.for_adapter(
+                adapter_id, project_extra=(r"---END---", r"(?m:^[ \t]*\[\d+\])"),
+            )
             self._placeholder_rules[adapter_id] = rule
         return rule
 
@@ -547,6 +612,7 @@ class BatchOrchestrator:
         *,
         resource_path: Optional[str] = None,
         worker_id: str = "translation-0",
+        parallelism: int = 1,
     ) -> BatchRunResult:
         active_path = resource_path or self._resource_label(units)
         self._resource_path = active_path
@@ -562,11 +628,17 @@ class BatchOrchestrator:
             else:
                 results[identity] = hit
 
+        if results:
+            self.checkpoint.add_metrics(checkpoint_hits=len(results))
         resource_failed = False
         try:
-            for batch in self.batch_planner.plan(pending):
-                for result in self._run_planned(batch):
-                    results[result.stable_identity] = result
+            batches = self.batch_planner.plan(pending)
+            if len(batches) > 1 and parallelism > 1:
+                self._parallel(batches, min(parallelism, len(batches)), results)
+            else:
+                for batch in batches:
+                    for result in self._run_planned(batch):
+                        results[result.stable_identity] = result
         except BudgetExceeded as exc:
             # Earlier siblings in a split may have succeeded before the
             # top-level batch could return. Preserve those paid results.
@@ -586,6 +658,37 @@ class BatchOrchestrator:
         return BatchRunResult(
             ordered, self.requests, self.input_tokens, self.output_tokens
         )
+
+    def _parallel(self, batches, width, results):
+        # One coordinator owns resource lifetime and checkpoint finalization.
+        # Lanes claim only disjoint initial batches. Splits stay in the same lane.
+        iterator = iter(batches)
+        lock = threading.Lock()
+        stopped = threading.Event()
+
+        def lane(index):
+            worker = self._worker_id if not index else f"{self._worker_id}-batch-{index}"
+            self._batch_worker.name = worker
+            try:
+                while not stopped.is_set():
+                    with lock:
+                        batch = next(iterator, None)
+                    if batch is None:
+                        break
+                    values = self._run_planned(batch)
+                    with lock:
+                        results.update((v.stable_identity, v) for v in values)
+            except BaseException:
+                stopped.set()
+                raise
+            finally:
+                self.checkpoint.set_worker(worker, state="idle")
+
+        with ThreadPoolExecutor(max_workers=width, thread_name_prefix="localizer-batch") as pool:
+            futures = [pool.submit(lane, i) for i in range(width)]
+            errors = [error for f in futures if (error := f.exception()) is not None]
+            if errors:
+                raise next((e for e in errors if not isinstance(e, BudgetExceeded)), errors[0])
 
     @staticmethod
     def _resource_label(units: Sequence[TranslationUnit]) -> str:
@@ -610,7 +713,7 @@ class BatchOrchestrator:
     def _run_planned(self, units: Tuple[TranslationUnit, ...]) -> Tuple[UnitResult, ...]:
         estimate = self.batch_planner.estimate(units)
         if estimate.fits:
-            return self._process(units, qa_retry=False)
+            return self._process(units)
         return self._fail_all(
             units,
             "single unit exceeds provider token budget: "
@@ -621,29 +724,43 @@ class BatchOrchestrator:
     def _start_batch(self, units: Sequence[TranslationUnit]) -> _RecordBatch:
         """Bind all attempts to the same checkpoint batch and worker."""
         identities = [unit.stable_identity for unit in units]
-        context = {"resource_path": self._resource_path, "worker_id": self._worker_id}
+        context = {"resource_path": self._resource_path,
+                   "worker_id": getattr(self._batch_worker, "name", self._worker_id)}
         batch_id = self.checkpoint.start_batch(identities, **context)
         return partial(self.checkpoint.record_batch, identities, batch_id=batch_id, **context)
 
     def _request(
-        self, units: Tuple[TranslationUnit, ...], record: _RecordBatch, *, repair: bool
+        self, units: Tuple[TranslationUnit, ...], record: _RecordBatch, *, prompt: str
     ) -> ParsedResponse:
         """One billable attempt. Persist usage before checking limits or parsing."""
-        if self.requests >= self.max_requests:
-            raise BudgetExceeded(f"request limit reached: {self.max_requests}")
-        record("submitted", request_delta=1)
-        response = self.provider.translate(self.composer.compose(units, repair=repair), units)
-        self.requests += 1
-        self.input_tokens += response.usage.input_tokens
-        self.output_tokens += response.usage.output_tokens
+        upper = self.batch_planner.count_tokens(prompt) + self.batch_planner.max_output_tokens
+        self.budget.reserve(upper)
+        started = time.monotonic()
+        debit, estimated, submitted = 0, True, False
+        try:
+            record("submitted", request_delta=1, reserved_tokens=upper)
+            debit, submitted = upper, True
+            with self._usage_lock:
+                self.requests += 1
+            response = self.provider.translate(prompt, units)
+            with self._usage_lock:
+                self.input_tokens += response.usage.input_tokens
+                self.output_tokens += response.usage.output_tokens
+            if response.usage.input_tokens > 0 and response.usage.output_tokens > 0:
+                debit = response.usage.input_tokens + response.usage.output_tokens
+                estimated = False
+        finally:
+            exceeded = self.budget.settle(upper, debit)
+            if submitted:
+                self.checkpoint.add_metrics(request_ms=round((time.monotonic() - started) * 1000),
+                                            budget_tokens=debit - upper, estimated_requests=int(estimated) - 1)
         record(
             "received",
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
         )
-        total = self.input_tokens + self.output_tokens
-        if total > self.max_total_tokens:
-            raise BudgetExceeded(f"token limit exceeded: {total} > {self.max_total_tokens}")
+        if exceeded:
+            raise BudgetExceeded(f"token limit exceeded: {self.budget.tokens}")
         parsed = self.parser.parse(response, len(units))
         record("parsed")
         return parsed
@@ -652,7 +769,7 @@ class BatchOrchestrator:
         self,
         units: Tuple[TranslationUnit, ...],
         *,
-        qa_retry: bool,
+        corrections: Optional[Mapping[str, Correction]] = None,
         timeout_splits_left: Optional[int] = None,
     ) -> Tuple[UnitResult, ...]:
         """Keep transport retries and protocol repair independent within one plan.
@@ -669,10 +786,14 @@ class BatchOrchestrator:
         transient_attempt = 0
         child_budget = None
         while True:
+            prompt = self.batch_planner.request_prompt(units, repair=repair, corrections=corrections)
+            if prompt is None:
+                reason = "prompt with repair instructions exceeds the provider input budget"
+                record("split_required", reason)
+                break
             try:
-                parsed = self._request(units, record, repair=repair)
+                parsed = self._request(units, record, prompt=prompt)
             except TransientProviderError as exc:
-                self.requests += 1
                 transient_attempt += 1
                 if transient_attempt <= self.max_transient_retries:
                     record("retryable", str(exc))
@@ -695,13 +816,12 @@ class BatchOrchestrator:
                 reason = str(exc)
                 record("split_required", reason)
             except PermanentProviderError as exc:
-                self.requests += 1
                 if not _is_oversized_request(exc):
                     return self._fail_all(units, str(exc), record)
                 # Historical 413 checkpoints go directly to child plans.
                 reason = f"oversized request: {exc}"
             else:
-                return self._finish_batch(units, parsed.translations, record, qa_retry=qa_retry)
+                return self._finish_batch(units, parsed.translations, record, qa_retry=corrections is not None)
             break
 
         if len(units) == 1:
@@ -710,7 +830,7 @@ class BatchOrchestrator:
         return tuple(
             result
             for half in (units[:midpoint], units[midpoint:])
-            for result in self._process(half, qa_retry=qa_retry, timeout_splits_left=child_budget)
+            for result in self._process(half, corrections=corrections, timeout_splits_left=child_budget)
         )
 
     def _finish_batch(
@@ -725,11 +845,16 @@ class BatchOrchestrator:
         successes: List[UnitResult] = []
         failed_units: List[TranslationUnit] = []
         failed_issues: Dict[str, Tuple[QAIssue, ...]] = {}
+        corrections = {}
         for unit, translation in zip(units, translations):
             normalized, issues = self._validate_and_restore(unit, translation)
             if any(issue.severity == "error" for issue in issues):
                 failed_units.append(unit)
                 failed_issues[unit.stable_identity] = issues
+                corrections[unit.stable_identity] = Correction(
+                    tuple(dict.fromkeys(issue.code for issue in issues if issue.severity == "error")),
+                    translation,
+                )
                 continue
             result = UnitResult(unit.stable_identity, normalized, "succeeded", issues)
             self.checkpoint.record_result(result)
@@ -741,7 +866,7 @@ class BatchOrchestrator:
         retried = []
         if not qa_retry:
             record("split_required", f"content QA retry for {len(failed_units)} unit(s)")
-            retried = list(self._process(tuple(failed_units), qa_retry=True))
+            retried = list(self._process(tuple(failed_units), corrections=corrections))
 
         # Account for every missing result, including the terminal retry.
         retry_ids = {item.stable_identity for item in retried}
@@ -832,6 +957,12 @@ class BatchOrchestrator:
                     {"fragments": list(residue)},
                 )
             )
+        for term in self.composer.terms.get(unit.stable_identity, ()):
+            if term.is_violated_by(original_source, summary.text, relative_path=unit.relative_path):
+                issues.append(QAIssue(
+                    "glossary_violation", "error", "reviewed glossary target is missing",
+                    {"source_term": term.source, "required_target": term.target},
+                ))
         if self.validator is not None:
             issues.extend(self.validator(unit, summary.text))
         return summary.text, tuple(issues)

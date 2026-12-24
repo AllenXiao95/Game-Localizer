@@ -50,6 +50,18 @@ class ResourceAdapter(Protocol):
         ...
 
 
+def index_units(units: Sequence[TranslationUnit]) -> dict[str, TranslationUnit]:
+    """A single resource must map each key to exactly one payload, even in direct render calls."""
+    indexed = {}
+    for unit in units:
+        if unit.logical_key in indexed:
+            raise ValueError(
+                f"duplicate resource coordinate: {unit.adapter_id} {unit.relative_path} / {unit.logical_key}"
+            )
+        indexed[unit.logical_key] = unit
+    return indexed
+
+
 def default_destination(adapter: "ResourceAdapter", source: Path, output_root: Path) -> Path:
     return Path(output_root) / adapter.scan(source).relative_path
 

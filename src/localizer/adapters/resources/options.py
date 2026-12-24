@@ -6,9 +6,9 @@
 """
 from __future__ import annotations
 
-from typing import Dict, Literal
+from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, root_validator, validator
+from pydantic import BaseModel, Field, StrictStr, root_validator, validator
 
 
 class AdapterOptionsModel(BaseModel):
@@ -68,6 +68,91 @@ class ParadoxYmlOptions(AdapterOptionsModel):
             if any(part in folder for part in ("/", "\\", "..")):
                 raise ValueError("locale folder must be one safe directory name")
         return value
+
+
+class YamlRecords(AdapterOptionsModel):
+    path: StrictStr = "[*]"
+    key: StrictStr = "id"
+    source: StrictStr = "text"
+    translation: Optional[StrictStr] = None
+    context: List[StrictStr] = Field(default_factory=list)
+
+    @root_validator(skip_on_failure=True)
+    def check_fields(cls, values):
+        path = values["path"]
+        if not path.endswith("[*]") or any(
+            not part or "[" in part or "]" in part for part in path[:-3].split(".") if path != "[*]"
+        ):
+            raise ValueError("records.path must be [*] or a dotted path ending in [*]")
+        names = [values["key"], values["source"], *values["context"]]
+        if values.get("translation") is not None:
+            names.append(values["translation"])
+        if any(not name.strip() or not name.isprintable() for name in names) or len(names) != len(set(names)):
+            raise ValueError("record keys, text and context fields must be distinct nonempty names")
+        return values
+
+
+class YamlFolders(AdapterOptionsModel):
+    source_directory: StrictStr
+    target_directory: StrictStr
+    identity: Literal["key_path"] = "key_path"
+
+    @root_validator(skip_on_failure=True)
+    def check_paths(cls, values):
+        paths = []
+        for name in ("source_directory", "target_directory"):
+            folder = values[name]
+            if any(not part or part != part.strip() or part.endswith(".")
+                   or any(char in part for char in '\\:*?"<>|') or not part.isprintable()
+                   for part in folder.split("/")):
+                raise ValueError("use safe relative directory names separated by /")
+            paths.append(folder.casefold() + "/")
+        if paths[0].startswith(paths[1]) or paths[1].startswith(paths[0]):
+            raise ValueError("source and target directories must be separate")
+        return values
+
+
+class YamlSelection(AdapterOptionsModel):
+    value_types: List[Literal["string"]] = Field(default_factory=lambda: ["string"])
+    include_keys: List[StrictStr] = Field(default_factory=list)
+    exclude_keys: List[StrictStr] = Field(default_factory=lambda: [
+        "id", "key", "version", "icon", "resource_path", "path", "url",
+    ])
+
+    @validator("value_types")
+    def only_strings(cls, value):
+        if value != ["string"]:
+            raise ValueError("only string translation is supported")
+        return value
+
+
+class YamlOptions(AdapterOptionsModel):
+    layout: Literal["mapping", "nested", "records", "paired", "multilingual", "mixed"] = "nested"
+    records: Optional[YamlRecords] = None
+    mapping: Optional[YamlFolders] = None
+    source_field: Optional[StrictStr] = None
+    translation_field: Optional[StrictStr] = None
+    translate: YamlSelection = Field(default_factory=YamlSelection)
+    preserve: Dict[Literal["comments", "ordering", "quoting", "line_endings"], Literal[True]] = Field(default_factory=dict)
+
+    @root_validator(skip_on_failure=True)
+    def check_layout(cls, values):
+        layout, records = values["layout"], values.get("records")
+        if (layout == "paired") != bool(values.get("mapping")):
+            raise ValueError("only paired YAML requires mapping.source_directory and target_directory")
+        if layout == "mixed" and (records is None or records.path == "[*]"):
+            raise ValueError("mixed YAML requires a named array path such as dialogues[*]")
+        if layout == "records" and records is None:
+            values["records"] = YamlRecords()
+        if records and layout not in ("records", "paired", "mixed"):
+            raise ValueError("records require records, paired or mixed layout")
+        if layout == "paired" and records and records.translation:
+            raise ValueError("paired records use the same text field in both files")
+        names = [values.get("source_field"), values.get("translation_field")]
+        if any(n is not None for n in names):
+            if layout != "multilingual" or any(not n or not n.strip() for n in names) or names[0] == names[1]:
+                raise ValueError("multilingual YAML needs two distinct language fields")
+        return values
 
 
 def model_to_dict(model: BaseModel) -> dict:

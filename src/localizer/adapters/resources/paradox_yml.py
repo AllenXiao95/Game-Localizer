@@ -27,6 +27,7 @@ from localizer.adapters.resources.options import ParadoxYmlOptions, normalize_op
 from localizer.domain.translation_unit import TranslationUnit
 from localizer.infrastructure.atomic_io import AtomicIO
 from localizer.ports.resource import (
+    index_units,
     RenderResult,
     ResourceDescriptor,
     ValidationResult,
@@ -210,6 +211,7 @@ class ParadoxYmlAdapter:
                     target_locale=self.target_locale,
                     translation=sidecar.get(key),
                     metadata={
+                        "review_embedded": True,
                         "paradox_version": entry["version"],
                         "paradox_indent": entry["indent"],
                         "paradox_trailer": entry["trailer"],
@@ -220,7 +222,7 @@ class ParadoxYmlAdapter:
 
     def _sidecar_translations(self, source: Path) -> dict:
         """若目标语言目录下已有同名文件，把已有译文回填进 unit.translation。"""
-        target = self._target_path_for(source)
+        target = self.paired_target(source)
         if target is None or not target.is_file() or target == source:
             return {}
         language, entries = self._parse(target)
@@ -255,12 +257,15 @@ class ParadoxYmlAdapter:
         parts[-1] = name.replace(f"l_{source_folder}", f"l_{target_folder}")
         return "/".join(parts)
 
-    def _target_path_for(self, source: Path) -> Optional[Path]:
+    def paired_target(self, source: Path) -> Optional[Path]:
         relative = self.scan(source).relative_path
         rewritten = self._rewrite_relative(relative)
         if rewritten == relative:
             return None
-        return self.source_root / rewritten
+        target = self.source_root / rewritten
+        if target.resolve() != target or not target.resolve().is_relative_to(self.source_root):
+            raise ValueError(f"unsafe translation companion: {rewritten}")
+        return target
 
     def plan_destination(self, source: Path, output_root: Path) -> Path:
         """目录名与文件名都要改写 —— 内核默认的「源相对路径」在这里是错的。"""
@@ -275,31 +280,34 @@ class ParadoxYmlAdapter:
     ) -> RenderResult:
         source = Path(source).resolve()
         destination = Path(destination)
-        _language, entries = self._parse(source)
-        by_key = {unit.logical_key: unit for unit in units}
+        by_key = index_units(units)
         _source_folder, target_folder = self._folder_names()
         header_language = target_folder or self.target_locale
 
-        lines = [f"l_{header_language}:"]
-        for entry in entries:
-            if "error" in entry:
-                # 畸形行原样保留：它不是我们能安全改写的东西，丢掉等于静默损坏。
-                lines.append(entry["raw"])
+        # Patch only the header language and selected quoted spans. Preserve comments,
+        # blank lines, tabs, version suffixes, malformed lines and original line endings.
+        lines = source.read_bytes().decode("utf-8-sig").splitlines(keepends=True)
+        header = HEADER_RE.match(lines[0]) if lines else None
+        if not header:
+            raise ValueError("missing Paradox language header")
+        lines[0] = lines[0][:header.start(1)] + header_language + lines[0][header.end(1):]
+        seen = set()
+        for index, line in enumerate(lines[1:], 1):
+            match = ENTRY_RE.match(line)
+            if not match:
                 continue
-            unit = by_key.get(entry["key"])
-            value = (
-                unit.translation
-                if unit is not None and unit.translation is not None
-                else entry["value"]
-            )
-            version = entry["version"]
-            lines.append(
-                f"{entry['indent']}{entry['key']}:{version} "
-                f"{_quote(value)}{entry['trailer']}"
-            )
+            key = match.group("key")
+            if key in seen:
+                raise ValueError(f"duplicate key {key!r} in {source.name}")
+            seen.add(key)
+            unit = by_key.get(key)
+            if unit is not None and unit.translation is not None and unit.translation != _unquote(match.group("value")):
+                if "\n" in unit.translation or "\r" in unit.translation:
+                    raise ValueError(f"unexpected line break in Paradox value {key}")
+                lines[index] = line[:match.start("value")] + _quote(unit.translation) + line[match.end("value"):]
 
         # Paradox 要求 UTF-8 **带 BOM**，否则游戏读不出非 ASCII 字符。
-        AtomicIO.write_text(destination, "\n".join(lines) + "\n", encoding="utf-8-sig")
+        AtomicIO.write_bytes(destination, "".join(lines).encode("utf-8-sig"))
         return RenderResult(
             destination=destination,
             unit_count=len(by_key),

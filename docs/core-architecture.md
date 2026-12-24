@@ -184,15 +184,17 @@ extract(source)
 
 Adapter 应有回归样本证明：只修改一个 work unit 后，重建资源中只有预期 translation payload 发生语义变化，其余结构保持稳定。
 
-## 7. Adapter Conformance 的方向
+## 7. 适配器共用验证
 
-在继续扩大格式支持之前，优先建立现有 Adapter 的 conformance coverage。第一批应覆盖当前公开支持的：
+[Issue #35](https://github.com/AllenXiao95/Game-Localizer/issues/35) 对应的离线测试在 `tests/test_adapter_conformance.py`。在仓库根目录使用已安装项目依赖的 Python 运行 `python -m unittest discover -s tests -p test_adapter_conformance.py`。
 
-- Gettext PO/MO；
-- ParaTranz JSON；
-- Paradox YAML。
+| 格式 | 稳定坐标 | 单条修改后的检查 |
+| --- | --- | --- |
+| Gettext PO 和 MO | 同一 msgid 用 msgctxt 区分。键式布局修改正文后保留坐标 | 重新抽取并核对上下文、原文与每个译文 |
+| ParaTranz JSON | 文件内的键 | 比较完整对象，包括缺失字段、空值和自定义属性 |
+| Paradox YML | 文件内的键 | 允许变更语言头和目标值，保留注释、版本号、缩进、空行和换行符 |
 
-建议统一验证：
+四类样本共用以下步骤。重复输入和回填时的重复坐标必须报错。被过滤的条目从回填集合移除，仍需保留源文件中的值。
 
 ```text
 fixture

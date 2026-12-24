@@ -88,6 +88,10 @@ class GlossaryTerm:
                 raise ValueError(f"unsupported glossary match_mode: {self.match_mode}")
         return tuple(sorted(set(spans)))
 
+    def applies_to_source(self, source_text: str, *, relative_path: str) -> bool:
+        return (self.status == "reviewed" and self.applies_to(relative_path)
+                and self.matches_source(source_text))
+
     def is_violated_by(
         self, source_text: str, translation: str, *, relative_path: str
     ) -> bool:
@@ -104,13 +108,8 @@ class GlossaryTerm:
         真机实测：修掉多义词误报之后剩下的 684 条术语违规，**全部**来自被入库
         分类器判为 legacy_clean 的历史条目。
         """
-        if self.status != "reviewed":
-            return False
-        if not self.applies_to(relative_path):
-            return False
-        if not self.matches_source(source_text):
-            return False
-        return self.target not in translation
+        return (self.applies_to_source(source_text, relative_path=relative_path)
+                and self.target not in translation)
 
     @property
     def human_reviewed(self) -> bool:
@@ -185,7 +184,7 @@ class GlossaryRepository:
             else self.path.parent / "glossary_maintenance"
         )
 
-    def load(self) -> Tuple[GlossaryTerm, ...]:
+    def load(self, *, language_pair: Optional[Tuple[str, str]] = None) -> Tuple[GlossaryTerm, ...]:
         try:
             text = self.path.read_text(encoding="utf-8")
             if self.path.suffix.lower() == ".json":
@@ -197,6 +196,15 @@ class GlossaryRepository:
         try:
             terms = tuple(self._decode(raw))
             self._assert_unique(terms)
+            # Legacy dictionaries and omitted locales inherit the project's language pair.
+            # Never use a filtered list for glossary editing or persistence.
+            if language_pair and "terms" in raw:
+                source, target = language_pair
+                terms = tuple(
+                    term for term, item in zip(terms, raw["terms"])
+                    if str(item.get("source_locale", source)).casefold() == source.casefold()
+                    and str(item.get("target_locale", target)).casefold() == target.casefold()
+                )
             return terms
         except (TypeError, ValueError) as exc:
             raise GlossaryLoadError(f"invalid glossary schema {self.path}: {exc}") from exc

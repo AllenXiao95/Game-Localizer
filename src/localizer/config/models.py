@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional
 
-from pydantic import BaseModel, Field, PrivateAttr, root_validator, validator
+from pydantic import BaseModel, Field, PrivateAttr, conint, root_validator, validator
 
 
 class StrictModel(BaseModel):
@@ -223,6 +223,11 @@ class ResourcesSection(StrictModel):
 class PromptSection(StrictModel):
     template: Path
     background: Optional[Path] = None
+    # Reviewed pairs can leave the machine when the provider is remote.
+    tm_references: Literal["disabled", "reviewed"] = "disabled"
+    neighbor_context: Literal["disabled", "same_group"] = "disabled"
+    reference_limit: conint(strict=True, ge=1, le=8) = 3
+    reference_tokens: conint(strict=True, ge=1, le=2048) = 384
 
 
 class GlossarySection(StrictModel):
@@ -271,6 +276,8 @@ class ProviderSection(StrictModel):
     temperature: float = 0.3
     timeout_seconds: int = 120
     concurrency: int = 4
+    run_request_limit: Optional[conint(strict=True, ge=1)] = None
+    run_token_limit: conint(strict=True, ge=1) = 1_000_000
     rpm: Optional[int] = None
     tpm: Optional[int] = None
     context_window: int = 32000
@@ -320,6 +327,8 @@ class ProviderSection(StrictModel):
 
 class TranslationMemorySection(StrictModel):
     database: Path
+    context_policy: Literal["classic", "contextual"] = "classic"
+    review_threshold: conint(strict=True, ge=0, le=100) = 80
     global_exact_match: Literal[
         "disabled", "reviewed_only", "reviewed_or_legacy_converged"
     ] = "reviewed_only"

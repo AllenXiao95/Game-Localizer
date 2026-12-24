@@ -83,6 +83,8 @@ class TMOnboarding:
                 external=seed is not None,
             )
             rows.append(row)
+            if unit and unit.stable_identity in plan.decisions:
+                row["decision"] = plan.decisions[unit.stable_identity].as_dict()
             if row["status"] == "candidate":
                 entries.append(TMSeedImporter.reviewed_entry(unit, row["translation"]))
             # Bind raw inputs too, even if a rule normalizes them to identical text.
@@ -150,6 +152,10 @@ class TMOnboarding:
                     row.update(translation=normalized, original_translation=translation)
                 else:
                     row["status"] = "conflict"
+        elif not external and plan.withheld.get(identity) == "stale_embedded":
+            row.update(status="protected", issues=["stale_embedded"])
+            if before:
+                row.update(current_translation=before["translation"], current_source=before["source_text"])
         elif before:
             # Includes stale formals, non-formal human work and protected remote rows.
             row.update(

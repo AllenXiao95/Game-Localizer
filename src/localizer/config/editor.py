@@ -26,19 +26,25 @@ from .models import (
 # paths used to read secrets, publishing and gate policy cannot be patched.
 _TOKENIZER = {"provider.tokenizer.model", "provider.tokenizer.revision", "provider.tokenizer.local_files_only"}
 _FIELDS = {
+    "provider.run_request_limit", "provider.run_token_limit",
+    "tm.context_policy", "tm.review_threshold", "prompt.neighbor_context",
     *_TOKENIZER,
     "project.name", "project.game_version", "paths.source",
     "provider.base_url", "provider.model", "provider.api_key_env", "provider.temperature",
     "provider.concurrency", "provider.timeout_seconds",
     "provider.context_window", "provider.max_output_tokens", "tm.global_exact_match",
+    "prompt.tm_references", "prompt.reference_limit", "prompt.reference_tokens",
     "build.archive_root", "build.artifact_prefix", "build.release_channel",
     "build.compression", "build.encryption", "build.password_env",
 }
 _INTEGERS = {
+    "provider.run_request_limit", "provider.run_token_limit",
+    "prompt.reference_limit", "prompt.reference_tokens",
     "provider.concurrency", "provider.timeout_seconds",
     "provider.context_window", "provider.max_output_tokens",
 }
-_OPTIONAL = {"build.archive_root", "build.password_env", "provider.tokenizer.model", "provider.tokenizer.revision"}
+_OPTIONAL = {"build.archive_root", "build.password_env", "provider.tokenizer.model", "provider.tokenizer.revision",
+             "provider.run_request_limit"}
 
 
 class ConfigConflict(RuntimeError):
@@ -60,6 +66,10 @@ def public_endpoint(value: str) -> str:
 
 
 def _check_field(key: str, value):
+    if key == "tm.review_threshold":
+        if type(value) is not int or not 0 <= value <= 100:
+            raise ValueError("tm.review_threshold · 请输入 0 到 100 之间的整数。")
+        return value
     if value is None and key in _OPTIONAL:
         return None
     if key == "provider.tokenizer.local_files_only":

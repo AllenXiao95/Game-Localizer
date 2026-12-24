@@ -317,3 +317,51 @@ version is introduced.
 This contract does not define semantic model judging, BLEU/COMET-style metrics, Prompt patching,
 baseline acceptance policy, provider adapters, AgentRun integration, release gates, or a hidden
 benchmark distribution mechanism.
+
+## 10. Running the offline evaluator
+
+Related work includes [#9](https://github.com/AllenXiao95/Game-Localizer/issues/9) and [#30](https://github.com/AllenXiao95/Game-Localizer/issues/30). This section describes the consumer. Public fixture and reusable schema work remain tracked separately in [#13](https://github.com/AllenXiao95/Game-Localizer/issues/13) and [#15](https://github.com/AllenXiao95/Game-Localizer/issues/15).
+
+In a task-enabled Web or Tauri session, open **Translation memory → Offline translation evaluation → Load example**. Choose **Evaluate** or **Blind comparison**. You can also paste cases, candidates and a baseline. Blind comparison requires two sets of translations and randomizes A/B order per case. Preferences, cases needing edits and review time are reported separately. Reuse an exported report as a future baseline. Embedded desktop views select report JSON for copying. Clearing inputs or switching projects clears this form.
+
+```shell
+localizer quality-eval --cases cases.jsonl --candidates candidates.jsonl --suite dev --report first.json
+localizer quality-eval --cases cases.jsonl --candidates next.jsonl --suite dev --baseline first.json --report next.json
+```
+
+The CLI consumes existing outputs without a project, model, key, tokenizer or database. Use `locked` for baselines isolated from `dev`. Neither suite enters prompts or TM. The local task endpoint `POST /api/quality/evaluate` accepts inline data up to 4 MiB and 2,000 cases. Desktop sessions keep the existing authorization checks.
+
+Supply exactly one candidate per ID. Optional metrics should be attributed once per case. Avoid counting a shared batch multiple times.
+
+```json
+{"case_id":"placeholder.printf.001","text":"欢迎，%s","metrics":{"input_tokens":30,"output_tokens":5,"requests":1,"retries":0,"latency_ms":640,"edit_ms":0,"cost":0.002}}
+```
+
+Use consistent currency and pricing. Missing measurements leave the corresponding total and delta unknown. Cost per passing case divides total cost by cases passing the blocking checks and is unknown with zero passes. Reports contain check evidence. Review them for sensitive fragments before sharing.
+
+| Check | Local behavior |
+| --- | --- |
+| `protocol_complete` | Parse `raw_response` as consecutive lines beginning with `[1]`. If specified, `terminator` must appear alone on the final line. |
+| `placeholder_integrity` | Compare identity and count. Unnumbered printf arguments and anonymous braces retain order. Declare custom literals in `params.tokens`. Detected complex ICU branches fail as unsupported. |
+| `number_fidelity` | Compare numeric literals and counts including signs, common decimal separators and percent signs. |
+| `required_tokens` and `forbidden_renderings` | Specify required or forbidden literals in `params.tokens`. Required literals can also come from `required_tokens`. |
+| `max_chars` | Check a positive `params.limit` in Unicode code points. Pixel width in the game requires a separate check. |
+
+Baseline fingerprints cover case content, assertion order and suite. Reordering case lines is allowed. Protocol, placeholders and hard assertions must pass. Each new failure is tracked by case and assertion, so an unrelated fix cannot offset it. Reference matches and human preferences remain separate. The CLI exits with `0` on success, `1` for a failed gate and `2` for invalid arguments. Passing these checks cannot establish semantic accuracy, approve a build or modify formal TM.
+
+## Optional semantic review
+
+[Evaluation #9](https://github.com/AllenXiao95/Game-Localizer/issues/9) reads `context.semantic_review` locally as optional report metadata. The EvalCase v1 assertion vocabulary stays unchanged. Define up to 16 criteria per case. This fragment checks the action and the item independently.
+
+```json
+{"context":{"role":"shop action","semantic_review":[
+  {"kind":"action","accept":["redeem","exchange"],"avoid":["sell"],"match":"contains"},
+  {"kind":"item","accept":["gift box","gift pack"],"match":"contains","group":"shop.reward"}
+]}}
+```
+
+- Choose `proper_name`, `item`, `action` or `meaning` for `kind`. Any of the 1–16 entries in `accept` can match. Forbidden substrings in `avoid` take precedence. The default `exact` matches the entire translation. Use `contains` for literal substrings. Both modes normalize NFC and whitespace and retain case. Substrings can miss negation or match inside other words.
+- Use `group` only where consistent wording is required. A comparison needs at least two cases with unambiguous renderings in the same language pair, domain, kind and group. Variants are flagged. Separate unrelated contexts. Cases without criteria count as unchecked.
+- Reports list coverage, evidence, new flags and cleared flags under `semantic_review`. Blind comparisons hide criteria. These flags leave hard checks unchanged, never write TM and make no model requests. Freeze criteria before generating candidates. When revising the evaluator, retain the original report and rescore both arms.
+
+Project setting `tm.review_threshold` also controls semantic suggestions. The CLI accepts `--review-threshold 80`. A forbidden rendering scores 95, a declared consistency conflict 85, a missing approved rendering 70 and an ambiguous group member 50. Only scores strictly above the threshold set `needs_review` to true. The report retains raw diagnostics, baseline comparisons and hard checks separately.

@@ -175,6 +175,22 @@ Paradox YAML `locale_folders` maps locale identifiers to safe directory names.
 
 `template` contains target-language, style, naming, and formatting requirements. The pipeline adds batches and the output protocol. Optional `background` contains world/UI context, never secrets or rapidly changing run data. Keep terminology in the structured glossary rather than duplicating it in prompts.
 
+In Web and Tauri, go to **Project settings → Translation memory → TM examples for pending entries**. Check that the provider may receive reviewed source and target text before enabling this option. Turning it off keeps local TM matching available.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `tm_references` | `disabled` | Set to `reviewed` to share relevant reviewed pairs with the model provider. |
+| `reference_limit` | 3 | Up to 1–8 examples per batch. |
+| `reference_tokens` | 384 | Allow 1–2048 tokens per batch for examples, including their heading. |
+| `neighbor_context` | `disabled` | `same_group` allows nearby pending sources from the same file and language pair with a matching context or group. |
+
+Only pending neighbors outside the current batch qualify. Filters, resolved entries and neighbors with recognized placeholder markers are excluded. Required input and terminology come first, then approved examples, then up to 256 tokens of nearby text. Both types of optional context are omitted when space runs out and on repair requests. Enable them only if the provider can receive this material.
+
+1. The plan resolves TM hits and embedded translations first. Full coverage skips both the model and tokenizer.
+2. For pending entries, the prompt includes available PO context, plural indices or JSON context and reviewed terms that match the original text, language pair, path and exclusions. Keep sensitive information out of these fields.
+3. With examples enabled, the planner selects current, formal, reviewed translations from the active project and language pair. The source must still match and the translation must pass QA. Similar wording, shared files and matching contexts influence ranking. Quarantined, retired, unreviewed and conflicting translations are excluded. Examples never count as hits or write to the TM.
+4. Source text and required constraints take priority. Examples use spare input space. A content QA failure triggers one targeted retry for the failed entries. The request includes failure reasons and, when space permits, the rejected text. Persistent failures remain visible in QA.
+
 ### `glossary`
 
 `file` points to glossary YAML. An empty glossary still has `schema_version: 1` and `terms: []`. `auto_discovery` is `candidate_only` (discoveries never auto-promote to mandatory terms) or `disabled`. Terms can specify exact/word matching, locales, review state, provenance, and path scope. See [`projects/example/glossary.yaml`](https://github.com/AllenXiao95/Game-Localizer/blob/master/projects/example/glossary.yaml).
@@ -199,11 +215,21 @@ Rules can define a source-language residue profile/allowlist, adapter/path/key/s
 | `model` | none | Server-side model ID. |
 | `temperature` | `0.3` | Request temperature; translation usually benefits from a low value. |
 | `timeout_seconds` | `120` | Per-request timeout. |
-| `concurrency` | `4` | Maximum parallel resource-group workers. Final SQLite writes remain controlled. |
+| `concurrency` | `4` | Process files in parallel, or batches within a single pending file. The effective maximum is 64. Collect results in source order and commit TM writes on the main thread. |
+| `run_request_limit` | automatic | Maximum model requests for the run. Leave blank for `max(16, 8 × entries requiring a model)`. |
+| `run_token_limit` | `1000000` | Positive input plus output allowance shared by every worker, split and retry in the run. |
 | `rpm` / `tpm` | empty | Reserved request/token limits. The current runner does not wire them into a limiter; do not treat them as active protection. |
 | `context_window` | `32000` | Total model context used for local batching. |
 | `max_output_tokens` | `4096` | Maximum output, and it must be smaller than `context_window`. |
 | `custom_parameters` | `{}` | Vendor JSON parameters such as `top_p`. They cannot replace framework-owned request fields or contain credentials. |
+
+#### Run budget and recovery
+
+Open **Project settings → Model provider** in Web or Tauri and expand the generation controls. Before each request, the runner reserves estimated input plus `max_output_tokens`. If other reservations occupy the remaining budget, the request waits. If the request cannot fit even after those reservations are released, it stops with `budget_exceeded` and earlier successes are retained.
+
+For a budget of 10,000, estimated input of 700 and maximum output of 4,096, two parallel requests reserve 9,592. If one reports 700 input and 300 output tokens, its final charge is 1,000. Failed requests and incomplete usage consume the full reservation. Run details show the budget used, estimated requests, checkpoint hits and cumulative request time. Parallel requests can make this time longer than elapsed time. Tokenizer differences, provider overhead and interrupted checkpoint writes can affect accuracy. Use provider account controls for a hard spending cap.
+
+Resuming the same run counts recorded requests and usage. Successful entries are restored only when their source, languages, model, rules, template and relevant terms, examples and neighbors match the saved input digest. Older checkpoints without digests may require translation again. Explicit parent rebuilds retain their own reuse rules. New runs have independent budgets. Full TM coverage requires no model, key or tokenizer.
 
 Optional tokenizer:
 
@@ -230,9 +256,14 @@ Keep `local_files_only: false` for automatic downloads when switching models. Se
 | --- | --- | --- |
 | `database` | none | SQLite path, created by the first write workflow. |
 | `global_exact_match` | `reviewed_only` | Cross-coordinate source reuse: `disabled`, `reviewed_only`, or `reviewed_or_legacy_converged`. |
+| `context_policy` | `classic` if omitted | New projects set `contextual`. This policy can only narrow enabled cross-coordinate reuse. |
 | `commit_policy` | `quality_gate` | The only current policy: machine results become formal after passing the gate. |
 
 Variants of one project may share a database. Avoid casually sharing one database path between unrelated project IDs.
+
+In **Project settings → Translation memory**, validate a policy change to compare hits and pending counts on a single snapshot. Saving applies the selection. Select `classic` to restore compatibility. Both choices keep the existing TM schema and approvals.
+
+Exact coordinates with a matching source fingerprint take priority. The contextual policy first considers explicit context, then full keys, parent groups and simple key moves within one adapter. Key structure is a heuristic. Missing or changed context, different groups and legacy consensus alone keep an entry pending. The suspect translation is withheld from the model. Conflicting approvals or failed target checks require a reviewed translation for the current coordinate. Use **Translation memory → Import existing translations** and repeat preflight. Policy previews, admission checks and [offline evaluation](m8-evalcase-v1-contract.md) make no model requests.
 
 ### `quality_gate`
 
@@ -299,3 +330,19 @@ localizer dashboard projects/my-project/project.yaml --host 127.0.0.1 --port 876
 ```
 
 This separates YAML/schema errors, resource matching errors, and runtime dependency errors.
+
+## Review translations across a project
+
+Open **Project review** in the Web or Tauri TM onboarding preview. Counts cover resolved translations in the current resource selection. Filtered, pending and retired entries are excluded. The preview groups exact source strings by project and language pair, then uses explicit context or a same-file key path to identify variants. A leaf key may distinguish direction, currency, label length or action target. Check those differences before editing TM. The preview is read-only and does not gate releases.
+
+With `tm.context_policy: contextual`, exact coordinates and source fingerprints take priority. Cross-coordinate reuse must pass target checks. Explicitly different contexts override structural clues. Conflicting approvals need review. In keyed Gettext, a preserved technical key can supply evidence. A shared parent path or numbered family requires at least two active approved examples in the same file. A file alone, a group shift or absent evidence is insufficient. Legacy reuse additionally requires unanimous eligible candidates and two active, clean, unfiltered siblings with identical source text in the same file and group or numbered series. Review ambiguous short labels with care.
+
+Enable `prompt.neighbor_context: same_group` to send adjacent pending source strings and, for `layout: keyed_source`, technical IDs and catalog filenames. Parent directories, comments and standard Gettext msgids are omitted from these hints. They share at most 256 spare tokens and are omitted during repair. Extra input can increase cache misses. [Compare a sample](m8-evalcase-v1-contract.md) before enabling the setting. Disabling hints leaves local TM decisions unchanged.
+
+Set `tm.review_threshold` in project settings to an integer from 0 to 100. The default is 80. Only scores strictly above the threshold enter the advisory queue. The preview shows up to 12 groups in descending order. At 100, all suggestions are hidden. Counts remain available. The threshold leaves TM reuse, mandatory conflict review, hard checks and manual blind comparisons unchanged.
+
+Scores are rule weights, not calibrated probabilities. Variants in the same explicit context score 90. A rendering supported by at least three coordinates and at least 80% of the group scores 95 for explicit contexts or 85 for structural groups. A shared path alone scores 55. Formatting differences such as punctuation, case or spacing score 20. Adjust the threshold if these distinctions matter for your resources.
+
+Each model call persists its request count and token reservation before submission. When a process stops before usage arrives, resuming the same run retains that reservation. A failed reservation write stops submission. Check that the workspace is writable before retrying.
+
+Related work includes [#30](https://github.com/AllenXiao95/Game-Localizer/issues/30), [Gettext compatibility #34](https://github.com/AllenXiao95/Game-Localizer/issues/34) and [resource conformance #35](https://github.com/AllenXiao95/Game-Localizer/issues/35). This uses the existing PO/MO layouts and TM schema.

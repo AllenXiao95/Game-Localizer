@@ -7,6 +7,14 @@
 - Roadmap umbrella：[#30](https://github.com/AllenXiao95/Game-Localizer/issues/30)
 - 核心架构约束：[Game Localizer 核心架构与 Adapter 契约](core-architecture.md)
 
+## 已可验证的范围
+
+1. [离线评测与基线](m8-evalcase-v1-contract.md)（[#9](https://github.com/AllenXiao95/Game-Localizer/issues/9)）以独立用例检查候选输出。门槛覆盖重复、缺失、错序、变异和原本正确的反例。评测集与生产提示词隔离，人工偏好单独记录。
+2. [TM 复用策略](project-configuration.md)在同一批资源上对照新旧结果。验收同时检查应复用与应保留待译的条目，包括显式语境、分组变化、证据缺失、冲突、文件迁移和原文更新。规则与特定游戏和词语无关。这些结果只描述当前资源的决策，持久库内部健康审计仍由 [#8](https://github.com/AllenXiao95/Game-Localizer/issues/8) 跟进。
+3. [执行预算](project-configuration.md)限制一次运行内的请求和 Token。验收包括乱序完成、重试计费、额度耗尽、部分成功恢复，以及全量 TM 命中时零模型调用。
+
+这些功能共用原有翻译计划、批次编排和质量门。离线评测可独立使用，无需安装 Agent 框架。[#10](https://github.com/AllenXiao95/Game-Localizer/issues/10) 的提示词补丁工作台和自动语义评审仍属后续范围。
+
 ## 1. M8 的定位
 
 M8 **不是**把 Game Localizer 改造成通用 Agent 平台，也不是第二套 localization architecture。

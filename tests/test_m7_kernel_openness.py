@@ -116,7 +116,10 @@ class KernelHasNoFormatHardcodingTests(unittest.TestCase):
     def test_project_runner_no_longer_branches_on_adapter_type(self) -> None:
         source = (SRC / "localizer/application/project_runner.py").read_text("utf-8")
         self.assertNotIn('!= "gettext"', source)
-        self.assertIn("build_adapter", source)
+        inventory = (SRC / "localizer/application/resource_inventory.py").read_text("utf-8")
+        self.assertIn("inspect_resources(self.config)", source)
+        self.assertNotIn('!= "gettext"', inventory)
+        self.assertIn("build_adapter(", inventory)
 
 
 class PlaceholderSyntaxInjectionTests(unittest.TestCase):

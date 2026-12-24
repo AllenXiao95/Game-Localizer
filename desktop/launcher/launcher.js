@@ -93,12 +93,22 @@ byId("newGame").onclick = () => {
   form.reset();
   notice.textContent = "";
   byId("gameJsonFields").hidden = true;
+  byId("gameYamlFields").hidden = true;
   locationHint();
   dialog.showModal();
 };
 byId("gameId").oninput = locationHint;
-byId("gameFormat").onchange = () => {
+byId("gameFormat").onchange = byId("yamlLayout").onchange = () => {
   byId("gameJsonFields").hidden = byId("gameFormat").value !== "paratranz_json";
+  byId("gameYamlFields").hidden = byId("gameFormat").value !== "yaml";
+  const layout = byId("yamlLayout").value;
+  byId("yamlPair").hidden = layout !== "paired";
+  byId("yamlArray").hidden = !["records", "mixed", "paired"].includes(layout);
+  byId("yamlOutputField").hidden = layout === "paired";
+  byId("yamlLocales").hidden = layout !== "multilingual";
+  byId("yamlTip").textContent = layout === "paired"
+    ? "按相同的相对路径和键配对。填写数组路径后仅处理该数组。已有译文须复核后入库。"
+    : "请选择已解包的 UTF-8 YAML 本地化目录。已有译文须在翻译记忆库中复核后入库。";
 };
 byId("cancelCreate").onclick = () => dialog.close();
 dialog.oncancel = event => { if (fieldset.disabled) event.preventDefault(); };
@@ -137,6 +147,31 @@ form.onsubmit = async event => {
       return;
     }
     options.paratranz_json = {key_field: fields[0], source_field: fields[1], translation_field: fields[2]};
+  }
+  if (adapter === "yaml") {
+    const layout = value("yamlLayout");
+    const yaml = options.yaml = {layout};
+    if (layout === "paired") {
+      const from = value("yamlFrom"), to = value("yamlTo");
+      if (!from || !to || from === to) {
+        notice.textContent = "请填写两个不同的相对语言目录。";
+        return;
+      }
+      yaml.mapping = {source_directory: from, target_directory: to};
+    }
+    if (layout === "records" || layout === "mixed" || (layout === "paired" && value("yamlPath"))) {
+      if (layout === "mixed" && (!value("yamlPath") || value("yamlPath") === "[*]")) {
+        notice.textContent = "混合结构需要填写带名称的数组路径，例如 dialogues[*]。";
+        return;
+      }
+      yaml.records = {path: value("yamlPath") || "[*]", key: value("yamlKey"), source: value("yamlText"),
+        context: value("yamlContext").split(/[,，]/).map(x => x.trim()).filter(Boolean)};
+      if (layout !== "paired" && value("yamlTranslation")) yaml.records.translation = value("yamlTranslation");
+    }
+    if (layout === "multilingual") {
+      yaml.source_field = value("yamlSourceField") || value("gameFrom");
+      yaml.translation_field = value("yamlTargetField") || value("gameTo");
+    }
   }
   const spec = {
     project_id: projectId, name: value("gameName"), source: value("gameSource"),

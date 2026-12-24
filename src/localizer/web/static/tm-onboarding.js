@@ -9,6 +9,7 @@
     covered: "已由 TM 覆盖", pending: "未提供译文", filtered: "按规则跳过",
   };
   const reasons = {
+    stale_embedded: "原文已变更，旧译文仅供核对",
     duplicate_coordinate: "重复的资源键", unknown_coordinate: "当前资源中找不到此坐标",
     stale_source: "源文已变化", filtered_coordinate: "该坐标已被规则排除",
     fuzzy_translation: "Gettext 译文仍标记为模糊匹配", empty_source: "源文为空",
@@ -47,6 +48,7 @@
     attest.checked = false;
     $("onboardResult").hidden = true;
     root.hidden = !dashboard.onboardingEnabled;
+    dashboard.qualityEval?.reset();
     $("onboardSource").textContent = [
       overview?.project?.id, selectedVariant, overview?.paths?.source?.path,
     ].filter(Boolean).join("  ·  ");
@@ -65,7 +67,8 @@
         <td class="visible-text" data-i18n-raw>${esc(row.source_text)}${row.context ? `<small>${esc(row.context)}</small>` : ""}${row.current_source && row.current_source !== row.source_text ? `<small>→ ${esc(row.current_source)}</small>` : ""}</td>
         <td class="visible-text">${row.original_translation ? `<del data-i18n-raw>${esc(row.original_translation)}</del><br>` : ""}<span data-i18n-raw>${esc(row.translation || existing || "—")}</span>${existing && row.translation && existing !== row.translation ? `<small>${row.embedded_translation ? "资源内译文" : "TM"} · <span data-i18n-raw>${esc(existing)}</span></small>` : ""}</td>
         <td><span class="chip ${color}">${esc(labels[row.status])}</span>${details ? `<small>${details}</small>` : ""}
-          <small class="mono">${esc(row.filter_rule || row.scope || "")}</small></td></tr>`;
+          <small class="mono">${esc(row.filter_rule || row.scope || "")}</small>
+          ${dashboard.reuseDetail?.(row.decision) || ""}</td></tr>`;
     }).join("");
     $("onboardRows").scrollTop = 0;
     $("onboardPages").hidden = rows.length <= batchSize;
@@ -78,6 +81,7 @@
     clearTemplate();
     review = result;
     const {counts, plan} = review;
+    $("onboardCoverage").innerHTML = dashboard.resourceCoverage(plan);
     offset = 0;
     actor.value = "";
     attest.checked = false;

@@ -132,10 +132,15 @@ class Window:
             def debugger():
                 if self.exited():
                     raise AssertionError("Window exited at startup: " + str(win32process.GetExitCodeProcess(self.process)))
-                for file in profile.rglob("DevToolsActivePort"):
-                    lines = file.read_text().splitlines()
-                    if len(lines) == 2:
-                        return DevTools(f"ws://127.0.0.1:{int(lines[0])}{lines[1]}")
+                # WebView2 can remove temporary profile folders between scandir
+                # and descent. Re-probe this profile within the original deadline.
+                try:
+                    for file in profile.rglob("DevToolsActivePort"):
+                        lines = file.read_text().splitlines()
+                        if len(lines) == 2:
+                            return DevTools(f"ws://127.0.0.1:{int(lines[0])}{lines[1]}")
+                except FileNotFoundError:
+                    return None
             self.cdp = eventually(debugger, "this WebView2 profile", 30)
             def target():
                 items = self.cdp.call("Target.getTargets")["targetInfos"]
@@ -156,12 +161,17 @@ class Window:
         except pywintypes.error:
             return None
         for hwnd in windows:
-            if win32process.GetWindowThreadProcessId(hwnd)[1] != self.pid:
-                continue
-            if dialog and win32gui.GetClassName(hwnd) == "#32770" and win32gui.IsWindowVisible(hwnd):
-                return hwnd
-            if not dialog and win32gui.GetWindowText(hwnd) == "Game Localizer":
-                return hwnd
+            try:
+                if win32process.GetWindowThreadProcessId(hwnd)[1] != self.pid:
+                    continue
+                if dialog and win32gui.GetClassName(hwnd) == "#32770" and win32gui.IsWindowVisible(hwnd):
+                    return hwnd
+                if not dialog and win32gui.GetWindowText(hwnd) == "Game Localizer":
+                    return hwnd
+            except pywintypes.error as exc:
+                # A transient window may close after EnumDesktopWindows.
+                if exc.winerror != 1400:  # ERROR_INVALID_WINDOW_HANDLE
+                    raise
 
     def choose(self, path, directory=False, *, button=None):
         button = button or ("#chooseDirectory" if directory else "#choose")
@@ -382,7 +392,11 @@ def verify_library(opened, scratch, example, result_dir):
             handle.Close()
         url = window.ready("library-second")
         hello = dashboard_json(url, "api/health")
-        window.rendered_project(url, "Tauri QA Second")
+        try:
+            window.rendered_project(url, "Tauri QA Second")
+        except AssertionError:
+            window.screenshot(result_dir / "library-second-timeout.png")
+            raise
         window.screenshot(result_dir / "library-dashboard.png")
         copy = root / "副本" / "project.yaml"
         copy.parent.mkdir()
@@ -604,6 +618,20 @@ def verify_onboarding(opened, scratch, result_dir):
         assert Path(dashboard("document.querySelector('#configTokenizerSource').textContent")) == snapshot
         dashboard("document.querySelector('#configTokenizerGroup').scrollIntoView({block:'center'})")
         window.screenshot(result_dir / "tokenizer-cache.png")
+        dashboard("document.querySelector('[data-config-tab=tm]').click()")
+        assert dashboard("document.querySelector('#configReferenceCount').hidden")
+        dashboard("""(() => {
+          const settings = {'prompt.tm_references': 'reviewed', 'prompt.reference_limit': '2',
+                            'prompt.reference_tokens': '256', 'tm.review_threshold': '90'};
+          for (const field of document.querySelectorAll('[data-setting]')) {
+            if (!(field.dataset.setting in settings)) continue;
+            field.value = settings[field.dataset.setting];
+            field.dispatchEvent(new Event('input', {bubbles:true}));
+          }
+          document.querySelector('#configReferenceHelp').scrollIntoView({block:'center'});
+        })()""")
+        assert dashboard("!document.querySelector('#configReferenceCount').hidden")
+        window.screenshot(result_dir / "tm-reference-settings.png")
         dashboard("document.querySelector('#configCheck').click()")
         eventually(lambda: dashboard("!document.querySelector('#configPreview').hidden"), "config preview")
         assert dashboard("Array.from(document.querySelectorAll('#configMetrics b'), n => Number(n.textContent))") == [2, 1, 0, 1, 0]
@@ -618,6 +646,9 @@ def verify_onboarding(opened, scratch, result_dir):
         assert saved["provider"]["api_key_env"] == "HARBOR_TEST_KEY"
         assert saved["provider"]["tokenizer"]["model"] == "harbor/local"
         assert saved["provider"]["tokenizer"]["local_files_only"] is True
+        assert saved["prompt"]["tm_references"] == "reviewed"
+        assert saved["prompt"]["reference_limit"] == 2 and saved["prompt"]["reference_tokens"] == 256
+        assert saved["tm"]["review_threshold"] == 90
         assert saved["project"]["game_version"] == "2.1.0"
         settings = dashboard_json(url, "api/config")
         assert settings["fields"]["provider.model"] == "harbor-test" and not settings["needs_setup"]
@@ -628,10 +659,101 @@ def verify_onboarding(opened, scratch, result_dir):
         elapsed = timed_close(window, dashboard_json(url, "api/health"), False)
     return {"isolatedProject": True, "sourceUnchanged": True, "formal": 1,
             "configurationSaved": True, "configurationBackupVerified": True,
+            "tmReferenceSettings": True,
             "tokenizerCheck": ["builtin", "missing", "ready"],
             "tokenizerDownloadedAndVerified": True, "tokenizerFiles": 2, "weightRequests": 0,
             "templateRows": len(rows), "tmHits": 1, "pending": 1,
             "repeatWriteDisabled": True, "closeMs": elapsed}
+
+
+def verify_yaml_onboarding(opened, scratch, result_dir):
+    root, source = scratch / "新建配对项目", scratch / "配对资源"
+    root.mkdir()
+    original = source / "original/Strings/ru.yaml"
+    target = source / "localized/Strings/ru.yaml"
+    for path in (original, target):
+        path.parent.mkdir(parents=True)
+    original.write_bytes(b'"#garage:menu/start": "Start"\n"#garage:menu/exit": "Exit"\n')
+    target.write_bytes('"#garage:menu/exit": "退出"\n"#garage:menu/start": "开始"\n'.encode())
+    (source / "original/empty.yaml").write_bytes(b"version: 3\n")
+    (source / "other.yml").write_bytes(b"unknown format\n")
+    before = original.read_bytes(), target.read_bytes()
+    with opened(settings=scratch / "配对设置") as window:
+        window.choose(root, directory=True)
+        eventually(lambda: window.js("!document.querySelector('#newGame').disabled"), "new game available")
+        window.js("""(()=>{
+          document.getElementById('newGame').click();
+          for (const [id, value] of Object.entries({
+             gameId:'paired', gameName:'配对游戏', gameFormat:'yaml', yamlLayout:'paired',
+             yamlFrom:'original', yamlTo:'localized'
+          })) {
+            const field = document.getElementById(id);
+            field.value = value;
+            field.dispatchEvent(new Event('input'));
+            field.dispatchEvent(new Event('change'));
+          }
+        })()""")
+        assert window.js("!!document.querySelector('#yamlFrom').offsetWidth && !document.querySelector('#gameKey').offsetWidth")
+        window.choose(source, directory=True, button="#browseSource")
+        eventually(lambda: window.js("document.querySelector('#gameSource').value") == str(source), "source path")
+        window.js("document.getElementById('yamlLayout').scrollIntoView({block:'center'})")
+        window.screenshot(result_dir / "yaml-pair.png")
+        window.js("document.querySelector('#confirmCreate').click()")
+        config = root / "paired/project.yaml"
+        eventually(lambda: config.exists(), "paired project created", 45)
+        url = window.ready("paired", config)
+        window.rendered_project(url, "配对游戏")
+        def dashboard(expression):
+            return window.dashboard_js(url, expression)
+        dashboard("document.querySelector('#onboardInspect').click()")
+        eventually(lambda: dashboard("!document.querySelector('#onboardResult').hidden"), "paired preview")
+        coverage = dashboard("document.querySelector('#onboardCoverage').textContent")
+        assert all(name in coverage for name in ("other.yml", "localized/Strings/ru.yaml", "original/empty.yaml"))
+        stats = "Array.from(document.querySelectorAll('#onboardStats strong'), node => Number(node.textContent))"
+        assert dashboard(stats) == [2, 0, 0, 2, 0]
+        assert not (config.parent / ".localizer/tm.sqlite").exists()
+        dashboard("""(()=>{
+          document.querySelectorAll('#onboardCoverage details').forEach(d => d.open = true);
+          document.querySelector('#onboardCoverage').scrollIntoView({block:'center'});
+        })()""")
+        window.screenshot(result_dir / "yaml-coverage.png")
+        dashboard("""(()=>{
+          const actor = document.querySelector('#onboardActor');
+          actor.value = 'local-reviewer';
+          actor.dispatchEvent(new Event('input'));
+          document.querySelector('#onboardAttest').click();
+          document.querySelector('#onboardApply').click();
+        })()""")
+        eventually(lambda: dashboard(stats) == [2, 2, 0, 0, 0], "both paired translations admitted")
+        assert dashboard_json(url, "api/overview")["tm"]["formal"] == 2
+        assert before == (original.read_bytes(), target.read_bytes())
+        window.screenshot(result_dir / "yaml-reviewed.png")
+        dashboard("""(() => {
+          document.getElementById("qualityEval").open = true;
+          document.getElementById("evalDemo").click();
+          document.getElementById("evalBlind").click();
+        })()""")
+        eventually(lambda: dashboard("!document.getElementById('evalCompare').hidden"), "offline blind comparison")
+        for _ in range(3):
+            dashboard("document.querySelectorAll('#evalCompare button')[2].click()")
+        eventually(lambda: dashboard("!document.getElementById('evalResults').hidden"), "quality report")
+        evaluation = dashboard("JSON.parse(document.getElementById('evalReport').value)")
+        assert evaluation["gate_passed"] and evaluation["blind_review"]["tie"] == 3
+        semantic = evaluation["semantic_review"]
+        assert semantic["covered_cases"] == 2 and semantic["unchecked_cases"] == 1
+        assert semantic["threshold"] == 80 and semantic["review_cases"] == 0
+        assert len(semantic["comparison"]["cleared_flags"]) == 1 and not semantic["flagged_cases"]
+        assert dashboard("document.querySelector('#evalSummary').textContent.includes('语义复核')")
+        assert len(evaluation["comparison"]["fixes"]) == 2 and evaluation["metrics"]["cost"] is None
+        assert dashboard_json(url, "api/overview")["tm"]["formal"] == 2
+        assert dashboard("document.querySelector('#onboardCoverage').textContent.includes('按语境复用')")
+        dashboard("document.getElementById('evalSummary').scrollIntoView({block:'center'})")
+        window.screenshot(result_dir / "quality-evaluation.png")
+        elapsed = timed_close(window, dashboard_json(url, "api/health"), False)
+    return {"formal": 2, "tmHits": 2, "pendingBefore": 2, "pendingAfter": 0,
+            "qualityEvaluation": {"passed": evaluation["passed_cases"], "fixes": 2, "blindComparisons": 3,
+                                  "tmUnchanged": True, "policyComparison": True, "semanticCases": 2},
+            "sourceUnchanged": True, "unrecognized": 1, "empty": 1, "paired": 1, "closeMs": elapsed}
 
 
 def verify_tasks(opened, scratch, example, result_dir):
@@ -994,6 +1116,7 @@ def main(archive, result_dir):
             report["projectFilesUnchanged"] = True
             report["library"] = verify_library(opened, scratch, config.parent, result_dir)
             report["onboarding"] = verify_onboarding(opened, scratch, result_dir)
+            report["yamlOnboarding"] = verify_yaml_onboarding(opened, scratch, result_dir)
             report["taskWorkflow"] = verify_tasks(opened, scratch, config.parent, result_dir)
 
             incomplete = scratch / "不完整解压"

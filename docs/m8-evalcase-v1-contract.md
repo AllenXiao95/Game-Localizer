@@ -282,3 +282,51 @@ placeholder_count_mismatch
 ## 9. 本前置任务不覆盖的内容
 
 本契约不定义 semantic model judge、BLEU/COMET 类指标、Prompt patch、baseline acceptance policy、Provider adapter、AgentRun integration、release gate 或隐藏 benchmark 分发机制。
+
+## 10. 离线评测的使用与边界
+
+关联 [#9](https://github.com/AllenXiao95/Game-Localizer/issues/9) 与 [#30](https://github.com/AllenXiao95/Game-Localizer/issues/30)。以下是消费端行为，公开夹具和通用 schema 验证分别由 [#13](https://github.com/AllenXiao95/Game-Localizer/issues/13) 与 [#15](https://github.com/AllenXiao95/Game-Localizer/issues/15) 跟进。
+
+在启用本地任务的 Web 或 Tauri 中，打开 **翻译记忆库 → 离线翻译评测 → 载入示例**，选择运行评测或匿名对比。也可分别粘贴用例、候选和历史基线。匿名对比需要两组译文，每条随机交换左右位置，记录偏好、均需修订与耗时。导出的报告也可作为下一次基线。桌面内嵌视图会选中报告 JSON，方便复制保存。清空或切换项目会清除本页输入。
+
+```shell
+localizer quality-eval --cases cases.jsonl --candidates candidates.jsonl --suite dev --report first.json
+localizer quality-eval --cases cases.jsonl --candidates next.jsonl --suite dev --baseline first.json --report next.json
+```
+
+命令无需项目配置、模型、密钥、分词器或数据库。它只消费已有输出。指定 `locked` 可将评测集与 `dev` 的基线隔离。两组数据都不会送入提示词或写入 TM。Web 接口 `POST /api/quality/evaluate` 只接受内联数据，单次上限 4 MiB、2,000 条用例，沿用本机任务权限和桌面会话校验。
+
+每个 ID 恰好一条候选。`metrics` 可选，按用例分摊填写，避免同一批次重复计费。
+
+```json
+{"case_id":"placeholder.printf.001","text":"欢迎，%s","metrics":{"input_tokens":30,"output_tokens":5,"requests":1,"retries":0,"latency_ms":640,"edit_ms":0,"cost":0.002}}
+```
+
+同组费用应使用同一币种和计价口径。任一用例缺少某项指标，该指标总数及相应差值显示未知。每个通过用例的费用为总费用除以通过硬检查的用例数，分母为零时显示未知。报告保留检查证据，分享前请检查是否包含敏感片段。
+
+| 检查 | 本地判据 |
+| --- | --- |
+| `protocol_complete` | 使用 `raw_response`，从 `[1]` 开始逐行连续编号。设 `terminator` 时必须独占最后一行。 |
+| `placeholder_integrity` | 比对标记身份和次数。无编号的 printf 参数与匿名花括号保留顺序。自定义标记用 `params.tokens` 声明。复杂 ICU 分支不支持，检测到时报告失败。 |
+| `number_fidelity` | 比对数字字面量与次数，含正负号、常见小数分隔符和百分号。 |
+| `required_tokens`、`forbidden_renderings` | 通过 `params.tokens` 声明必需或禁用的字面量。必需项也可放在 `required_tokens`。 |
+| `max_chars` | 按 Unicode 码位数检查正整数 `params.limit`，不测量游戏内像素宽度。 |
+
+比较基线时检查用例内容、断言顺序和评测集指纹，允许调整用例行顺序。协议、占位符和硬性检查必须全部通过。新增失败按用例和断言逐项统计，修复其他项不能抵消。参考译文一致率和人工偏好独立展示。退出码 `0` 表示通过，`1` 表示未通过，参数错误返回 `2`。这些检查无法证明语义准确，也不会自动批准构建或改动正式 TM。
+
+## 可选语义复核
+
+[评测 #9](https://github.com/AllenXiao95/Game-Localizer/issues/9) 在本地读取 `context.semantic_review`。它是可选的报告元数据，沿用 v1 断言词表。每个用例可定义至多 16 条判据。例如下列片段可用于验证动作和物品。
+
+```json
+{"context":{"role":"shop action","semantic_review":[
+  {"kind":"action","accept":["兑换","换取"],"avoid":["出售"],"match":"contains"},
+  {"kind":"item","accept":["礼盒","礼包"],"match":"contains","group":"shop.reward"}
+]}}
+```
+
+- `kind` 可选 `proper_name`、`item`、`action`、`meaning`。每条需提供 1 至 16 个 `accept` 值。任一命中即可。`avoid` 按子串排除，优先于允许项。默认 `exact` 整句匹配，`contains` 按字面子串匹配。采用 NFC 和空白归一，区分大小写。子串无法识别否定、词边界或修饰关系。
+- 仅在需要统一表述时指定 `group`。同一语言对、领域、类别与组中，至少两个用例有唯一明确译法才能比较。组内出现多个不同译法会提示复核。不同角色应分组。没有判据的用例单列为未评。
+- 报告中的 `semantic_review` 单独列出覆盖、证据、新增及消除的提示。盲评隐藏判据。语义提示不会改变硬检查、写入 TM 或调用模型。冻结判据后再生成候选，若修订评分器，应保存原结果并对两组一起重算。
+
+项目配置中的 `tm.review_threshold` 同样控制离线语义提示。CLI 可使用 `--review-threshold 80`。命中禁用表达为 95 分，声明的一致性组出现异译为 85 分，缺少许可表达为 70 分，组内有多种候选为 50 分。只有分数严格高于阈值的条目带有 `needs_review: true`。原始证据、基线对比和硬检查独立保留。

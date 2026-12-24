@@ -184,15 +184,17 @@ The resulting logical identities and translatable semantics should be equivalent
 
 Each Adapter should have regression coverage proving that changing a single work unit changes only the expected translation payload semantically while preserving unrelated resource structure.
 
-## 7. Adapter conformance direction
+## 7. Shared adapter checks
 
-Before expanding format support, prioritize conformance coverage for the currently documented Adapters:
+The offline suite for [issue #35](https://github.com/AllenXiao95/Game-Localizer/issues/35) lives in `tests/test_adapter_conformance.py`. From the repository root, run `python -m unittest discover -s tests -p test_adapter_conformance.py` in the project environment.
 
-- Gettext PO/MO;
-- ParaTranz JSON;
-- Paradox YAML.
+| Format | Stable coordinate | Check after one edit |
+| --- | --- | --- |
+| Gettext PO and MO | msgctxt distinguishes identical msgids. Keyed catalogs keep the same coordinate when the text changes | Extract again and compare contexts, sources and translations |
+| ParaTranz JSON | Record key within a file | Compare the complete objects, including missing fields, nulls and custom attributes |
+| Paradox YML | Key within a file | Allow a new locale header and translated value. Preserve comments, versions, indentation, blank lines and line endings |
 
-A shared suite should exercise:
+All four fixtures follow the same steps. Duplicate input coordinates and duplicate edits must fail. Entries omitted by a filter must retain their original values.
 
 ```text
 fixture
