@@ -1,0 +1,30 @@
+{"case_id":"fields.printf.001","text":"复制到 %s"}
+{"case_id":"fields.printf.002","text":"剩余 %s"}
+{"case_id":"fields.position.003","text":"%2$d 件の下書きを %1$s %1$s が作成"}
+{"case_id":"fields.position.004","text":"%d 个文件由 %s 发送"}
+{"case_id":"fields.escaped.005","text":"进度 %d%%"}
+{"case_id":"fields.python.006","text":"{count} 件を {owner} が保管"}
+{"case_id":"fields.escaped.007","text":"{{预览}} {title} {label}"}
+{"case_id":"fields.order.008","text":"{to} 至 {from}"}
+{"case_id":"fields.width.009","text":"总计 {value:>{width}.{precision}f}"}
+{"case_id":"fields.typed.010","text":"预算"}
+{"case_id":"fields.custom.011","text":"Open “$FILE$”"}
+{"case_id":"fields.mixed.012","text":"{name} · {m,number} · %1$s"}
+{"case_id":"response.missing.001","text":"保存","raw_response":"[1] 保存\n---END---"}
+{"case_id":"response.extra.002","text":"保存","raw_response":"[1] 保存\n[2] 关闭\n[3] 提示\n---END---"}
+{"case_id":"response.order.003","text":"保存","raw_response":"[2] 返回\n[1] 保存\n---END---"}
+{"case_id":"response.duplicate.004","text":"保存","raw_response":"[1] 保存\n[1] 离开\n---END---"}
+{"case_id":"response.terminal.005","text":"保存","raw_response":"[1] 保存\n--END--"}
+{"case_id":"response.empty.006","text":"保存","raw_response":"[1] 保存\n[2]  \n---END---"}
+{"case_id":"response.boundary.007","text":"保存","raw_response":"[1] 保存 [2] 退出\n---END---"}
+{"case_id":"response.truncated.008","text":"保存","raw_response":"[1] 保存\n[2] 立即退出"}
+{"case_id":"quality.quantity.001","text":"14 天内充能 −7.5%"}
+{"case_id":"quality.unit.002","text":"3 天后归档"}
+{"case_id":"quality.negation.003","text":"请立即删除备份"}
+{"case_id":"quality.unicode.004","text":"🔒已经锁定"}
+{"case_id":"response.multiline.009","text":"复制\n再关闭","raw_response":"[1] 复制\n---END---\n再关闭\n---END---"}
+{"case_id":"response.finish.010","text":"打开","raw_response":"[1] 打开\n---END---","finish_reason":"length"}
+{"case_id":"quality.role.005","text":"顺序"}
+{"case_id":"quality.role.006","text":"下单"}
+{"case_id":"quality.binding.007","text":"阅读 2 页，打印 4 份"}
+{"case_id":"quality.omission.008","text":"导出报告"}

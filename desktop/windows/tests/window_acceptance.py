@@ -731,8 +731,13 @@ def verify_yaml_onboarding(opened, scratch, result_dir):
         dashboard("""(() => {
           document.getElementById("qualityEval").open = true;
           document.getElementById("evalDemo").click();
-          document.getElementById("evalBlind").click();
+          document.getElementById("evalValidate").click();
         })()""")
+        eventually(lambda: dashboard("!!document.querySelector('#evalMessage .ok')"), "offline case validation")
+        assert dashboard("!document.getElementById('evalReport').value")
+        dashboard("document.getElementById('evalMessage').scrollIntoView({block:'center'})")
+        window.screenshot(result_dir / "quality-validation.png")
+        dashboard("document.getElementById('evalBlind').click()")
         eventually(lambda: dashboard("!document.getElementById('evalCompare').hidden"), "offline blind comparison")
         for _ in range(3):
             dashboard("document.querySelectorAll('#evalCompare button')[2].click()")
@@ -745,6 +750,10 @@ def verify_yaml_onboarding(opened, scratch, result_dir):
         assert len(semantic["comparison"]["cleared_flags"]) == 1 and not semantic["flagged_cases"]
         assert dashboard("document.querySelector('#evalSummary').textContent.includes('语义复核')")
         assert len(evaluation["comparison"]["fixes"]) == 2 and evaluation["metrics"]["cost"] is None
+        assert evaluation["comparison"]["delta"]["passed_cases"] == 2
+        assert evaluation["comparison"]["delta"]["reference_matches"] == 1
+        assert all(r["provenance"]["kind"] == "synthetic" for r in evaluation["case_results"])
+        assert dashboard("!!document.querySelector('#evalSummary .eval-delta')")
         assert dashboard_json(url, "api/overview")["tm"]["formal"] == 2
         assert dashboard("document.querySelector('#onboardCoverage').textContent.includes('按语境复用')")
         dashboard("document.getElementById('evalSummary').scrollIntoView({block:'center'})")
@@ -752,7 +761,8 @@ def verify_yaml_onboarding(opened, scratch, result_dir):
         elapsed = timed_close(window, dashboard_json(url, "api/health"), False)
     return {"formal": 2, "tmHits": 2, "pendingBefore": 2, "pendingAfter": 0,
             "qualityEvaluation": {"passed": evaluation["passed_cases"], "fixes": 2, "blindComparisons": 3,
-                                  "tmUnchanged": True, "policyComparison": True, "semanticCases": 2},
+                                  "tmUnchanged": True, "policyComparison": True, "semanticCases": 2,
+                                  "validation": True, "provenance": True, "referenceDelta": 1},
             "sourceUnchanged": True, "unrecognized": 1, "empty": 1, "paired": 1, "closeMs": elapsed}
 
 

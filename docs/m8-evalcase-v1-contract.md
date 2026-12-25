@@ -285,11 +285,12 @@ placeholder_count_mismatch
 
 ## 10. 离线评测的使用与边界
 
-关联 [#9](https://github.com/AllenXiao95/Game-Localizer/issues/9) 与 [#30](https://github.com/AllenXiao95/Game-Localizer/issues/30)。以下是消费端行为，公开夹具和通用 schema 验证分别由 [#13](https://github.com/AllenXiao95/Game-Localizer/issues/13) 与 [#15](https://github.com/AllenXiao95/Game-Localizer/issues/15) 跟进。
+离线评测器 [#9](https://github.com/AllenXiao95/Game-Localizer/issues/9) 连接 [#13](https://github.com/AllenXiao95/Game-Localizer/issues/13) 的[公开样本](https://github.com/AllenXiao95/Game-Localizer/tree/master/evals/i18n-prompt)和 [#15](https://github.com/AllenXiao95/Game-Localizer/issues/15) 的 v1 契约。整体进度见 [M8 路线图](https://github.com/AllenXiao95/Game-Localizer/issues/30)。
 
-在启用本地任务的 Web 或 Tauri 中，打开 **翻译记忆库 → 离线翻译评测 → 载入示例**，选择运行评测或匿名对比。也可分别粘贴用例、候选和历史基线。匿名对比需要两组译文，每条随机交换左右位置，记录偏好、均需修订与耗时。导出的报告也可作为下一次基线。桌面内嵌视图会选中报告 JSON，方便复制保存。清空或切换项目会清除本页输入。
+在启用本地任务的 Web 或 Tauri 中打开 **翻译记忆库 → 离线翻译评测**。载入示例，或从同一评测集选择一个或多个 UTF-8 用例文件。点击 **校验用例** 即可查看用例数、检查项数、来源类型和评测集指纹。导入候选及可选基线后点击 **运行评测**。匿名对比需要两组译文，每条随机交换左右位置，单独记录偏好和耗时。导出的 JSON 报告可作为下一次基线。桌面内嵌视图会选中报告文本，方便复制保存。清空或切换项目会清除本页输入。
 
 ```shell
+localizer quality-eval --cases ui.jsonl --cases messages.jsonl --validate-only
 localizer quality-eval --cases cases.jsonl --candidates candidates.jsonl --suite dev --report first.json
 localizer quality-eval --cases cases.jsonl --candidates next.jsonl --suite dev --baseline first.json --report next.json
 ```
@@ -302,11 +303,17 @@ localizer quality-eval --cases cases.jsonl --candidates next.jsonl --suite dev -
 {"case_id":"placeholder.printf.001","text":"欢迎，%s","metrics":{"input_tokens":30,"output_tokens":5,"requests":1,"retries":0,"latency_ms":640,"edit_ms":0,"cost":0.002}}
 ```
 
+CLI 可重复指定 `--cases`。单个输入可为 JSONL、一个对象或 JSON 数组。Web 接口兼容原数组和内联 JSON 文本。单独校验时传入 `validate_only: true`，省略 `candidates` 和 `baseline`。重复字段、重复 ID、非有限数值会在评分前报错。CLI 会核对 `cases/dev`、`cases/locked` 与 `--suite`。粘贴文本或使用其他目录时，请自行选择正确的评测集。
+
+报告的 `case_results` 按 ID 保留语言对、领域、来源与许可。`comparison.delta` 用当前值减去基线值，包含硬性失败、通过用例、参考匹配和各项消耗。基线含逐例结果时，还会列出新增及失去参考匹配的 ID。旧版 v1 报告仍支持汇总对比。评测器版本有变化时，建议用同一版本重新评测两组候选。仅参考不一致不会判定失败。
+
+候选可携带外部已有评分，如 `"judge":{"model":"example/v1","rubric":"ui.1","dimension":"style","score":0.8}`。维度限 `semantics` 或 `style`，分数为 0 至 1。评测器只保留来源和分数供审阅，不会调用裁判模型，评分无法抵消硬性失败。
+
 同组费用应使用同一币种和计价口径。任一用例缺少某项指标，该指标总数及相应差值显示未知。每个通过用例的费用为总费用除以通过硬检查的用例数，分母为零时显示未知。报告保留检查证据，分享前请检查是否包含敏感片段。
 
 | 检查 | 本地判据 |
 | --- | --- |
-| `protocol_complete` | 使用 `raw_response`，从 `[1]` 开始逐行连续编号。设 `terminator` 时必须独占最后一行。 |
+| `protocol_complete` | 检查 `raw_response` 中从 `[1]` 开始的连续编号，允许同一条译文跨行。声明的 `terminator` 必须独占末行。`finish_reason: "length"` 判为截断。以 `---END---` 结尾的标准批次通过独立检查后还会由生产解析器复验。 |
 | `placeholder_integrity` | 逐个比对完整字段及出现次数。无编号的 printf 参数和 Python 匿名字段保留顺序。自定义标记用 `params.tokens` 声明。 |
 | `number_fidelity` | 比对数字字面量与次数，含正负号、常见小数分隔符和百分号。 |
 | `required_tokens`、`forbidden_renderings` | 通过 `params.tokens` 声明必需或禁用的字面量。必需项也可放在 `required_tokens`。 |

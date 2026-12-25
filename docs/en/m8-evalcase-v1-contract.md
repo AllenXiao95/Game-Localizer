@@ -320,11 +320,12 @@ benchmark distribution mechanism.
 
 ## 10. Running the offline evaluator
 
-Related work includes [#9](https://github.com/AllenXiao95/Game-Localizer/issues/9) and [#30](https://github.com/AllenXiao95/Game-Localizer/issues/30). This section describes the consumer. Public fixture and reusable schema work remain tracked separately in [#13](https://github.com/AllenXiao95/Game-Localizer/issues/13) and [#15](https://github.com/AllenXiao95/Game-Localizer/issues/15).
+The offline runner [#9](https://github.com/AllenXiao95/Game-Localizer/issues/9) connects the [public examples](https://github.com/AllenXiao95/Game-Localizer/tree/master/evals/i18n-prompt) from [#13](https://github.com/AllenXiao95/Game-Localizer/issues/13) with the v1 contract tracked in [#15](https://github.com/AllenXiao95/Game-Localizer/issues/15). See the [M8 roadmap](https://github.com/AllenXiao95/Game-Localizer/issues/30).
 
-In a task-enabled Web or Tauri session, open **Translation memory → Offline translation evaluation → Load example**. Choose **Evaluate** or **Blind comparison**. You can also paste cases, candidates and a baseline. Blind comparison requires two sets of translations and randomizes A/B order per case. Preferences, cases needing edits and review time are reported separately. Reuse an exported report as a future baseline. Embedded desktop views select report JSON for copying. Clearing inputs or switching projects clears this form.
+Open **Translation memory → Offline translation evaluation** in task-enabled Web or Tauri. Load the example or import UTF-8 case files from one suite. **Validate cases** returns the case count, assertion count, provenance kinds and suite fingerprint before you supply translations. Import candidates and optionally a baseline, then choose **Evaluate**. To compare translations blind, supply two sets of candidates. The form randomizes A/B order for each case and records preferences and time separately. Reuse the exported JSON report as a baseline. Embedded desktop views select the report for copying. Clearing inputs or switching projects clears this form.
 
 ```shell
+localizer quality-eval --cases ui.jsonl --cases messages.jsonl --validate-only
 localizer quality-eval --cases cases.jsonl --candidates candidates.jsonl --suite dev --report first.json
 localizer quality-eval --cases cases.jsonl --candidates next.jsonl --suite dev --baseline first.json --report next.json
 ```
@@ -337,11 +338,17 @@ Supply exactly one candidate per ID. Optional metrics should be attributed once 
 {"case_id":"placeholder.printf.001","text":"欢迎，%s","metrics":{"input_tokens":30,"output_tokens":5,"requests":1,"retries":0,"latency_ms":640,"edit_ms":0,"cost":0.002}}
 ```
 
+The CLI accepts repeated `--cases` arguments. Each input may be JSONL, one object or a JSON array. The Web endpoint accepts the original arrays or inline JSON text. Set `validate_only` to `true` and omit `candidates` and `baseline` for a case check. Duplicate members, repeated IDs and non-finite numbers fail before scoring. The CLI checks the path convention `cases/dev` and `cases/locked` against `--suite`. For pasted data and other paths, select the correct suite yourself.
+
+`case_results` preserves the locale pair, domain, public provenance and license per ID. `comparison.delta` uses current minus baseline for hard failures, passing cases, reference matches and each metric. Reference gains and losses list individual IDs when the baseline has case results. Earlier v1 reports still support aggregate comparisons. To compare different evaluator revisions, replay both candidate sets with the same code. A reference mismatch alone never fails a case.
+
+A candidate may carry an existing external assessment such as `"judge":{"model":"example/v1","rubric":"ui.1","dimension":"style","score":0.8}`. Only `semantics` or `style` and scores from 0 to 1 are supported. The runner retains the attribution for review. It never invokes the judge or uses its score to pass a check.
+
 Use consistent currency and pricing. Missing measurements leave the corresponding total and delta unknown. Cost per passing case divides total cost by cases passing the blocking checks and is unknown with zero passes. Reports contain check evidence. Review them for sensitive fragments before sharing.
 
 | Check | Local behavior |
 | --- | --- |
-| `protocol_complete` | Parse `raw_response` as consecutive lines beginning with `[1]`. If specified, `terminator` must appear alone on the final line. |
+| `protocol_complete` | Read consecutive numbered items starting with `[1]` in `raw_response`. An item may span lines. The specified `terminator` must stand alone at the end. `finish_reason: "length"` fails. Standard batches ending in `---END---` also go through the production parser after independent checks. |
 | `placeholder_integrity` | Compare complete fields and their counts. Unnumbered printf arguments and anonymous Python fields retain order. Declare custom literals in `params.tokens`. |
 | `number_fidelity` | Compare numeric literals and counts including signs, common decimal separators and percent signs. |
 | `required_tokens` and `forbidden_renderings` | Specify required or forbidden literals in `params.tokens`. Required literals can also come from `required_tokens`. |

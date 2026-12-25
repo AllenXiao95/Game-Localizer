@@ -143,7 +143,12 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if length <= 0 or length > limit:
                 raise _PayloadTooLarge(f"request body must be 1-{limit} bytes")
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            body = self.rfile.read(length).decode("utf-8")
+            if route == "/api/quality/evaluate":
+                from localizer.application.eval_cases import decode_json
+                payload = decode_json(body)
+            else:
+                payload = json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError("request body must be a JSON object")
             self._activate_variant(payload.get("variant"))
