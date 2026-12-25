@@ -57,6 +57,7 @@
     ["硬性失败","Hard failures"],
     ["正值表示增加，横线表示缺少可比数据。","Positive values indicate increases. A dash means comparable data is unavailable."],
     ["未提供完整的用量、耗时或费用数据。","No complete usage, time or cost metrics were supplied."],
+    ["基线指标缺失或与逐例结果不一致。请重新导出报告，或使用原始基线译文。","Baseline metrics are missing or inconsistent with the case results. Export the report again or use the original baseline translations."],
     ["用例（JSONL）","Cases (JSONL)"],
     ["候选译文（JSONL）","Candidates (JSONL)"],
     ["可选基线（译文或报告）","Optional baseline (candidates or report)"],

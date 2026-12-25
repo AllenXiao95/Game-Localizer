@@ -1,18 +1,16 @@
 """Offline EvalCase v1 consumer (Refs #9, #30). No project, TM, prompt or model access."""
 from __future__ import annotations
 
-import math
 import re
 from collections import Counter
 from typing import Any
 
-from localizer.application import eval_cases, semantic_eval
+from localizer.application import eval_cases, eval_metrics, semantic_eval
 from localizer.application.eval_cases import validate_case as _validate  # EvalCase v1 author-tool compatibility
 from localizer.application.eval_placeholders import UnsupportedPlaceholder, placeholders
 from localizer.application.eval_protocol import protocol
 from localizer.application.review_confidence import DEFAULT_THRESHOLD, threshold
 
-_METRICS = ("input_tokens", "output_tokens", "requests", "retries", "latency_ms", "edit_ms", "cost")
 _NUMBERS = re.compile(r"[+\-−]?\d+(?:[.,]\d+)*%?")
 _JUDGE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}")
 
@@ -88,11 +86,7 @@ def _candidates(items, ids):
             and row.get("finish_reason") in (None, "stop", "length"), f"Invalid or duplicate candidate [{i}]")
         if "judge" in row:
             _judge(row["judge"])
-        metrics = row.get("metrics", {})
-        _check(isinstance(metrics, dict) and metrics.keys() <= set(_METRICS), "Invalid metrics")
-        for field, value in metrics.items():
-            _check((type(value) is int or (field == "cost" and type(value) is float and math.isfinite(value)))
-                   and 0 <= value <= 10**15, "Invalid metric value")
+        eval_metrics.validate(row.get("metrics", {}))
         result[row["case_id"]] = row
     return result
 
@@ -121,14 +115,12 @@ def _score(cases, candidates):
         row = dict(case_id=key, source_locale=case["source_locale"], target_locale=case["target_locale"],
                    domain=case["domain"], provenance=provenance, passed=not blocking, failures=failed,
                    hard_failures=blocking, reference_match=candidate["text"] in references if references else None,
-                   metrics=candidate.get("metrics", {}))
+                   metrics=dict(candidate.get("metrics", {})))
         if "judge" in candidate:
-            row["judge"] = candidate["judge"]
+            row["judge"] = dict(candidate["judge"])
         results.append(row)
     passed = sum(row["passed"] for row in results)
-    totals = {k: sum(row["metrics"][k] for row in results) if all(k in row["metrics"] for row in results)
-              else None for k in _METRICS}
-    totals["cost_per_pass"] = totals["cost"] / passed if passed and totals["cost"] is not None else None
+    totals = eval_metrics.summarize(results, passed)
     return dict(checks=checks, metrics=totals, passed_cases=passed, case_count=len(cases), case_results=results,
                 semantic_review=semantic_eval.review(cases, candidates),
                 references={"matched": sum(r["reference_match"] is True for r in results),
@@ -165,22 +157,17 @@ def _compare_runs(current, previous):
     passed = current["case_count"] - len(blocked)
     _check(all(type(previous.get(k)) is int for k in ("case_count", "passed_cases", "failures"))
            and previous["case_count"] == current["case_count"] and previous["passed_cases"] == passed
-           and previous["failures"] == len(before) and previous.get("hard_failures", sum(blocked.values()))
-           == sum(blocked.values()), "Inconsistent baseline totals")
-    metrics = previous.get("metrics")
-    _check(isinstance(metrics, dict), "Invalid baseline metrics")
-    delta = {}
-    for key, value in current["metrics"].items():
-        old = metrics.get(key)
-        _check(old is None or ((type(old) is int or key in ("cost", "cost_per_pass") and type(old) is float)
-                               and 0 <= old <= 10**20), "Invalid baseline metric")
-        delta[key] = value - old if old is not None and value is not None else None
+           and previous["failures"] == len(before), "Inconsistent baseline totals")
+    hard_failures = sum(blocked.values())
+    if "hard_failures" in previous:
+        _check(type(previous["hard_failures"]) is int and previous["hard_failures"] == hard_failures,
+               "Inconsistent baseline hard failure count")
     refs = previous.get("references")
     _check(isinstance(refs, dict) and type(refs.get("matched")) is int and type(refs.get("total")) is int
            and refs["total"] == current["references"]["total"] and 0 <= refs["matched"] <= refs["total"],
            "Invalid baseline references")
-    delta.update(passed_cases=current["passed_cases"] - passed, failures=len(after) - len(before),
-                 hard_failures=current["hard_failures"] - sum(blocked.values()),
+    delta = dict(passed_cases=current["passed_cases"] - passed, failures=len(after) - len(before),
+                 hard_failures=current["hard_failures"] - hard_failures,
                  reference_matches=current["references"]["matched"] - refs["matched"])
     diff = dict(regressions=sorted(after - before), fixes=sorted(before - after), delta=delta)
     # Original v1 reports only stored aggregate reference counts.
@@ -194,8 +181,10 @@ def _compare_runs(current, previous):
         for row in rows:
             key = row["case_id"]
             _check(key in index and key not in matches and row.get("passed") is (not blocked[key])
-                   and row.get("failures") == failed[key] and row.get("hard_failures") == blocked[key]
-                   and row.get("provenance") == index[key]["provenance"], "Inconsistent baseline case results")
+                   and type(row.get("failures")) is int and row["failures"] == failed[key]
+                   and type(row.get("hard_failures")) is int and row["hard_failures"] == blocked[key]
+                   and all(row.get(k) == index[key][k] for k in ("source_locale", "target_locale", "domain", "provenance")),
+                   "Inconsistent baseline case results")
             value = row.get("reference_match")
             _check((value is None if index[key]["reference_match"] is None else type(value) is bool),
                    "Invalid baseline reference match")
@@ -203,6 +192,10 @@ def _compare_runs(current, previous):
         _check(sum(v is True for v in matches.values()) == refs["matched"], "Invalid baseline reference total")
         diff["reference_losses"] = [k for k in index if matches[k] and not index[k]["reference_match"]]
         diff["reference_gains"] = [k for k in index if not matches[k] and index[k]["reference_match"]]
+    metrics = eval_metrics.baseline_totals(previous, passed)
+    for key, value in current["metrics"].items():
+        old = metrics.get(key)
+        delta[key] = value - old if old is not None and value is not None else None
     return diff
 
 
@@ -223,8 +216,12 @@ def evaluate_index(index, candidates, *, suite, baseline=None, review_threshold=
     elif baseline is not None:
         _check(isinstance(baseline, dict) and type(baseline.get("report_version")) is int
                and baseline["report_version"] == 1 and baseline.get("fingerprint") == manifest["fingerprint"]
-               and baseline.get("suite") == suite and baseline.get("schema_version", 1) == 1,
+               and baseline.get("suite") == suite,
                "Incompatible baseline or suite")
+        for field in ("schema_version", "assertion_count", "provenance_kinds"):
+            if field in baseline:
+                _check(type(baseline[field]) is type(manifest[field]) and baseline[field] == manifest[field],
+                       "Inconsistent baseline manifest")
         previous = baseline
     else:
         previous = None

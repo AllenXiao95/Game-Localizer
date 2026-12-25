@@ -28,5 +28,11 @@
   "quality.role.005": "required_tokens",
   "quality.role.006": "required_tokens",
   "quality.binding.007": "required_tokens",
-  "quality.omission.008": "required_tokens"
+  "quality.omission.008": "required_tokens",
+  "fields.dynamic.013": "placeholder_missing",
+  "fields.precision.014": "placeholder_mutated",
+  "fields.binding.015": "placeholder_mutated",
+  "response.list.011": "protocol_extra_item",
+  "response.progress.012": "protocol_missing_terminator",
+  "response.ratio.013": "protocol_malformed_item"
 }

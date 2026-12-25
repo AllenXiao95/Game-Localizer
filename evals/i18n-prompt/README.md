@@ -12,6 +12,8 @@ Import `examples/mutations.jsonl` as candidates and `examples/valid.jsonl` as th
 Choose **Evaluate**. Each damaged case should have one failing check.
 Clear the inputs to start a different comparison.
 
+The 36 cases include dynamic `printf` widths and precision, numbered lists within one translation and bracketed text such as `[5%]`. Every control must pass. The 36 mutations must each trigger their expected failure code.
+
 From the repository root with the framework installed, run the same checks offline.
 
 ```shell
@@ -35,5 +37,6 @@ Keep independent suites and locked cases separate. Other contributors can add se
 ## What these checks establish
 
 - A control and its single mutation test field identity, count, ordering or protocol structure. Standard numbered batches get an additional runtime parser check after the independent structural check.
+- When a saved baseline includes per-case measurements, the evaluator checks them against the totals before reporting changes. Regenerate inconsistent baselines from the original candidates. Older v1 summary-only reports have no measurements to verify per case.
 - A numeric multiset cannot distinguish swapped bindings. The binding example adds explicit required phrases. Literal terms can catch known omissions and prohibited wording only when the case declares them.
 - Reference matches, blind preferences and attributed external assessments are separate from hard checks. A passing case does not establish general translation quality. Review reports for sensitive evidence before sharing them.

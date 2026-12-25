@@ -255,7 +255,11 @@
       } else render(result);
     } catch (e) {
       if (id !== sequence) return;
-      feedback.textContent = e instanceof SyntaxError ? "请检查 JSON 或 JSONL 格式。" : e.message;
+      if (e.message === "Invalid baseline metrics" || e.message?.startsWith("Inconsistent baseline metric:")) {
+        feedback.textContent = "基线指标缺失或与逐例结果不一致。请重新导出报告，或使用原始基线译文。";
+      } else {
+        feedback.textContent = e instanceof SyntaxError ? "请检查 JSON 或 JSONL 格式。" : e.message;
+      }
       busy(false);
     }
   }

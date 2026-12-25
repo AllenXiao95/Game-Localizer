@@ -346,6 +346,8 @@ A candidate may carry an existing external assessment such as `"judge":{"model":
 
 Use consistent currency and pricing. Missing measurements leave the corresponding total and delta unknown. Cost per passing case divides total cost by cases passing the blocking checks and is unknown with zero passes. Reports contain check evidence. Review them for sensitive fragments before sharing.
 
+When a baseline includes `case_results`, the evaluator recomputes tokens, requests, retries, latency, editing time, cost and cost per passing case in case ID order. If totals disagree, comparison stops. Regenerate the baseline from the original candidates. Legacy v1 summaries remain usable, although missing details cannot be checked. These checks establish internal consistency only.
+
 | Check | Local behavior |
 | --- | --- |
 | `protocol_complete` | Read consecutive numbered items starting with `[1]` in `raw_response`. An item may span lines. The specified `terminator` must stand alone at the end. `finish_reason: "length"` fails. Standard batches ending in `---END---` also go through the production parser after independent checks. |
@@ -354,9 +356,13 @@ Use consistent currency and pricing. Missing measurements leave the correspondin
 | `required_tokens` and `forbidden_renderings` | Specify required or forbidden literals in `params.tokens`. Required literals can also come from `required_tokens`. |
 | `max_chars` | Check a positive `params.limit` in Unicode code points. Pixel width in the game requires a separate check. |
 
+A single translation may contain a list such as `1) Save` followed by `2) Exit` on a new line. `[5%]`, `[2x]` and `[12:30]` are ordinary content. Each numbered item starts with a fresh list context. An isolated `2)` on a continuation line of item `[1]` is ambiguous without a preceding list and fails the protocol check. Use `[2]` to start the next item.
+
 Baseline fingerprints cover case content, assertion order and suite. Reordering case lines is allowed. Protocol, placeholders and hard assertions must pass. Each new failure is tracked by case and assertion, so an unrelated fix cannot offset it. Reference matches and human preferences remain separate. The CLI exits with `0` on success, `1` for a failed gate and `2` for invalid arguments. Passing these checks cannot establish semantic accuracy, approve a build or modify formal TM.
 
 ### Format fields in offline evaluations
+
+- `printf` compares the argument index, flags, width, precision, length and conversion as one field. In `%3$*1$.*2$f`, arguments 1 and 2 supply the width and precision for argument 3. Swapping their bindings fails. When reordering is allowed, complete indexed fields can move. `%*.*f` depends on argument order. A mix of indexed and implicit positions within a field, a zero index or a recognizable incomplete binding fails the check. Use `%%` for a literal percent sign.
 
 - `python` treats `{value!r:>{width}}` as one field, including the conversion and one level of dynamic format parameters. Renaming a width, precision or outer field fails the check. Use `{{` and `}}` for literal braces. Parsing never evaluates a field.
 - `icu` supports simple arguments and the types `number`, `date`, `time`, `spellout`, `ordinal` and `duration`. The check compares the original spelling of the name, type and style, including internal whitespace. Select `icu` explicitly for apostrophe-quoted braces. Branching messages and unknown types fail as unsupported.

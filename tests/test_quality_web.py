@@ -36,6 +36,35 @@ class QualityAPI(unittest.TestCase):
         self.post(405)
         self.send('{"validate_only":true}', 405)
 
+    def test_dynamic_fields_and_numbered_multiline_items_share_the_offline_path(self):
+        self.start()
+        item = case("placeholder_integrity", "%2$*1$d", syntax="printf")
+        lines = case("protocol_complete", terminator="---END---")
+        text = "Select:\n1) A\n2) B\n[5%] done"
+        valid = [candidate(item, "%2$*1$d"), candidate(lines, text, raw_response=f"[1] {text}\n---END---")]
+        cases = [item, lines]
+        control = self.post(cases=cases, candidates=valid)
+        self.assertTrue(control["gate_passed"])
+        changed = [candidate(item, "7"), dict(valid[1], raw_response="[1] A\n[2] B\n---END---")]
+        outcome = self.post(cases=cases, candidates=changed, baseline=control)
+        self.assertFalse(outcome["gate_passed"])
+        self.assertEqual({"placeholder_missing", "protocol_extra_item"},
+                         {r["code"] for r in outcome["checks"]})
+        self.assertFalse(self.tm.exists())
+
+    def test_inconsistent_report_is_a_bad_request_and_allows_recovery(self):
+        self.start()
+        c = case("number_fidelity", "item 4")
+        batch = dict(cases=[c], candidates=[candidate(c, "4", metrics={"cost": 2, "requests": 1})])
+        report = self.post(**batch)
+        report["metrics"]["cost"] = 2000
+        for old in (report, json.dumps(report)):
+            response = self.post(400, baseline=old, **batch)
+            self.assertEqual("Inconsistent baseline metric: cost", response["message"])
+        repaired = self.post(baseline=batch["candidates"], **batch)
+        self.assertEqual(0, repaired["comparison"]["delta"]["cost"])
+        self.assertFalse(self.tm.exists())
+
     def test_validation_only_and_evaluation_share_a_fingerprint_without_opening_a_tm(self):
         self.start()
         c = case("number_fidelity", "private 10")

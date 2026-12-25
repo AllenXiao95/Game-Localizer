@@ -28,3 +28,9 @@
 {"case_id":"quality.role.006","text":"顺序"}
 {"case_id":"quality.binding.007","text":"阅读 4 页，打印 2 份"}
 {"case_id":"quality.omission.008","text":"导出报告并保留备份"}
+{"case_id":"fields.dynamic.013","text":"第 %2$*1$d 页"}
+{"case_id":"fields.precision.014","text":"%3$s · 余额 %1$.*2$f"}
+{"case_id":"fields.binding.015","text":"编码 %3$*1$.*2$x"}
+{"case_id":"response.list.011","text":"选项\n1) 保存\n2) 关闭","raw_response":"[1] 选项\n1) 保存\n2) 关闭\n---END---"}
+{"case_id":"response.progress.012","text":"同步\n[5%] 就绪","raw_response":"[1] 同步\r\n[5%] 就绪\r\n---END---"}
+{"case_id":"response.ratio.013","text":"速度\n[2x] 已启用","raw_response":"[1] 速度\n[2x] 已启用\n[2] 暂停\n---END---"}

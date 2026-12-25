@@ -8,7 +8,15 @@ from localizer.ports.provider import ProviderResponse
 
 _ITEM = re.compile(r"^\[([0-9]+)](.*)$")
 _EMBEDDED = re.compile(r"\[\d+]")
-_BROKEN = re.compile(r"^\s*(?:\[\s*\d+|\d+\))")
+_BRACKET = re.compile(r"^\s*\[\s*\d+")
+_BULLET = re.compile(r"^\s*([0-9]+)\)")
+
+
+def _malformed_marker(line):
+    # Reject indented, spaced or unterminated numeric boundaries. A complete
+    # bracket containing a unit, ratio or other text is ordinary content.
+    prefix = _BRACKET.match(line)
+    return prefix is not None and ("]" not in line or line[prefix.end():].lstrip().startswith("]"))
 
 
 def _structure(raw, opts):
@@ -23,6 +31,7 @@ def _structure(raw, opts):
 
     count = 0
     content = False
+    in_list = False
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -34,9 +43,17 @@ def _structure(raw, opts):
                 return "protocol_malformed_item", {"line": number, "index": count + 1}
             count += 1
             content = False
+            in_list = False
             line = item[2]
-        elif not count or _BROKEN.match(line):
+        elif not count or _malformed_marker(line):
             return "protocol_malformed_item", {"line": number, "index": count + 1}
+        bullet = _BULLET.match(line)
+        if bullet:
+            # An isolated next number can be a damaged batch boundary. A list
+            # begun within this translation cannot continue into another one.
+            if not item and not in_list and bullet[1] == str(count + 1):
+                return "protocol_malformed_item", {"line": number, "index": count + 1}
+            in_list = True
         if _EMBEDDED.search(line):
             return "protocol_malformed_item", {"line": number, "index": count}
         content |= bool(line.strip())

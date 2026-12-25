@@ -666,6 +666,39 @@ def verify_onboarding(opened, scratch, result_dir):
             "repeatWriteDisabled": True, "closeMs": elapsed}
 
 
+def verify_eval_boundaries(dashboard):
+    """Exercise the shared offline consumer inside the packaged WebView2 dashboard."""
+    dashboard(r"""(() => {
+      const get = id => document.getElementById(id);
+      const sample = JSON.parse(get('evalCases').value.split('\n')[0]);
+      const text = 'Select:\n1) A\n2) B\n[5%] ready';
+      const id = 'desktop.boundary.001';
+      const test = {schema_version:1, id, source_locale:'en-US', target_locale:'zh-Hans',
+        domain:'app-ui', source:'Page %2$*1$d', provenance:sample.provenance, assertions:[
+          {name:'placeholder_integrity', severity:'hard', params:{syntax:'printf'}},
+          {name:'protocol_complete', severity:'hard', params:{terminator:'---END---'}}]};
+      get('evalClear').click();
+      get('evalCases').value = JSON.stringify(test);
+      get('evalCandidates').value = JSON.stringify({case_id:id, text:'第 %2$*1$d 页\n'+text,
+        raw_response:'[1] 第 %2$*1$d 页\n'+text+'\n---END---', metrics:{cost:2}});
+      get('evalRun').click();
+    })()""")
+    eventually(lambda: dashboard("!!document.getElementById('evalReport').value"), "boundary report")
+    report = dashboard("JSON.parse(document.getElementById('evalReport').value)")
+    assert report["gate_passed"] and report["metrics"]["cost"] == 2
+    dashboard("""(() => {
+      const baseline = document.getElementById('evalBaseline');
+      const previous = JSON.parse(document.getElementById('evalReport').value);
+      previous.metrics.cost = 2000;
+      baseline.value = JSON.stringify(previous);
+      baseline.dispatchEvent(new Event('input'));
+      document.getElementById('evalRun').click();
+    })()""")
+    eventually(lambda: dashboard("document.getElementById('evalMessage').textContent.includes('基线指标')"),
+               "inconsistent baseline refused")
+    assert dashboard("!document.getElementById('evalReport').value && document.getElementById('evalResults').hidden")
+
+
 def verify_yaml_onboarding(opened, scratch, result_dir):
     root, source = scratch / "新建配对项目", scratch / "配对资源"
     root.mkdir()
@@ -758,11 +791,17 @@ def verify_yaml_onboarding(opened, scratch, result_dir):
         assert dashboard("document.querySelector('#onboardCoverage').textContent.includes('按语境复用')")
         dashboard("document.getElementById('evalSummary').scrollIntoView({block:'center'})")
         window.screenshot(result_dir / "quality-evaluation.png")
+        verify_eval_boundaries(dashboard)
+        assert dashboard_json(url, "api/overview")["tm"]["formal"] == 2
+        assert before == (original.read_bytes(), target.read_bytes())
+        dashboard("document.getElementById('evalMessage').scrollIntoView({block:'center'})")
+        window.screenshot(result_dir / "quality-baseline-refused.png")
         elapsed = timed_close(window, dashboard_json(url, "api/health"), False)
     return {"formal": 2, "tmHits": 2, "pendingBefore": 2, "pendingAfter": 0,
             "qualityEvaluation": {"passed": evaluation["passed_cases"], "fixes": 2, "blindComparisons": 3,
                                   "tmUnchanged": True, "policyComparison": True, "semanticCases": 2,
-                                  "validation": True, "provenance": True, "referenceDelta": 1},
+                                  "validation": True, "provenance": True, "referenceDelta": 1,
+                                  "boundariesPassed": True, "inconsistentBaselineRefused": True},
             "sourceUnchanged": True, "unrecognized": 1, "empty": 1, "paired": 1, "closeMs": elapsed}
 
 
