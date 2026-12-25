@@ -6,7 +6,17 @@ from collections.abc import Iterator
 from string import Formatter
 
 
-_PRINTF = re.compile(r"%%|%(?:\([^)]+\)|\d+\$)?[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|ll|[hlLzjt])?[diuoxXfFeEgGcsarAp]")
+# Capture the argument selected by the conversion and by each dynamic size.
+# Keep the entire specifier as one token, including flags, precision and length.
+_PRINTF = re.compile(
+    r"%%|%(?:(?P<key>\([^)]+\))|(?P<value>[0-9]+)\$)?"
+    r"[-+ #0']*(?:[1-9][0-9]*|(?P<width>\*(?:[0-9]+\$)?))?"
+    r"(?:\.(?:[0-9]*|(?P<precision>\*(?:[0-9]+\$)?)))?"
+    r"(?:hh|ll|[hlLzjt])?[diuoxXfFeEgGcsarAp]"
+    # A recognizable indexed/star prefix with no full conversion must not
+    # disappear from both token lists, even when the same defect is repeated.
+    r"|(?P<invalid>%(?:[0-9]+\$|[-+ #0']*(?:\*|(?:[1-9][0-9]*)?\.\*)))"
+)
 _ICU_PREFIX = re.compile(r"\{\s*[\w.-]+\s*,")
 _ICU_TYPES = {"number", "date", "time", "spellout", "ordinal", "duration"}
 _FORMATTER = Formatter()
@@ -14,6 +24,20 @@ _FORMATTER = Formatter()
 
 class UnsupportedPlaceholder(ValueError):
     """A pattern outside the supported grammar must not pass as two empty token lists."""
+
+
+def _implicit_printf(match: re.Match[str]) -> bool:
+    value = match["value"]
+    if match["invalid"] or (value and not value.strip("0")):
+        raise UnsupportedPlaceholder("unsupported_printf_pattern")
+    for size in (match["width"], match["precision"]):
+        if not size:
+            continue
+        # A dynamic argument must use the same addressing mode as its value.
+        indexed = size != "*"
+        if match["key"] or indexed != bool(value) or (indexed and not size[1:-1].strip("0")):
+            raise UnsupportedPlaceholder("unsupported_printf_pattern")
+    return not (value or match["key"])
 
 
 def _validate_icu(token: str) -> None:
@@ -108,10 +132,16 @@ def placeholders(text: str, syntax: str, literals: list[str]) -> tuple[list[str]
             return
         for match in _PRINTF.finditer(text, start, end):
             token = match[0]
-            if token != "%%":
-                tokens.append(token)
-                if not re.match(r"%(?:\(|\d+\$)", token):
-                    positional = True
+            if token == "%%":
+                continue
+            # In auto mode a percentage followed by a word (e.g. "50% off")
+            # isn't a space-flag conversion. Explicit printf keeps its grammar.
+            if (syntax == "auto" and match.start() and text[match.start() - 1].isdecimal()
+                    and token[1:-1].isspace() and token[-1].isalpha()
+                    and match.end() < end and text[match.end()].isalpha()):
+                continue
+            positional |= _implicit_printf(match)
+            tokens.append(token)
 
     cursor = 0
     if syntax != "printf":

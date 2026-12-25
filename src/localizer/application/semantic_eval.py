@@ -47,6 +47,12 @@ def _rules(case):
         yield rule, accept, avoid
 
 
+def validate_rules(case):
+    """Fail before scoring if an optional advisory rule cannot be interpreted."""
+    for _ in _rules(case):
+        pass
+
+
 def review(cases, candidates):
     checks, groups = [], defaultdict(list)
     for key, case in cases.items():

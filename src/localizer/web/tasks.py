@@ -249,9 +249,15 @@ class TaskService(_TaskQueue):
         return self.profiles.list()
 
     def evaluate_quality(self, payload: Mapping[str, Any]) -> dict:
+        from localizer.application.eval_cases import case_index, manifest
         from localizer.application.quality_eval import evaluate
 
         self._validate_variant(payload)
+        if payload.get("validate_only") is True:
+            if set(payload) - {"variant", "cases", "suite", "validate_only"}:
+                raise ValueError("Case validation takes only inline cases and a suite")
+            suite = payload.get("suite", "dev")
+            return manifest(case_index(payload.get("cases"), suite), suite)
         if set(payload) - {"variant", "cases", "candidates", "baseline", "suite"}:
             raise ValueError("Expected inline evaluation data only")
         return evaluate(payload.get("cases"), payload.get("candidates"),

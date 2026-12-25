@@ -49,14 +49,21 @@
   const suite = $("evalSuite"), output = $("evalResults"), compare = $("evalCompare");
   const run = $("evalRun"), blind = $("evalBlind"), demo = $("evalDemo"), report = $("evalReport");
   const feedback = $("evalMessage");
+  const validate = $("evalValidate"), picker = $("evalFile");
+  const imports = [$("evalImportCases"), $("evalImportCandidates"), $("evalImportBaseline")];
   let sequence = 0;
+  function busy(active) {
+    run.disabled = blind.disabled = validate.disabled = active;
+    demo.disabled = active || inputs.some(x => x.value.trim());
+    imports.forEach((button, i) => { button.disabled = active || Boolean(inputs[i].value.trim()); });
+  }
   function invalidate() {
     sequence++;
     feedback.textContent = compare.textContent = report.value = $("evalSummary").textContent = "";
     output.hidden = compare.hidden = true;
     root.querySelector(".taskgrid").hidden = false;
-    run.disabled = blind.disabled = false;
-    demo.disabled = inputs.some(x => x.value.trim());
+    $("evalHint").hidden = false;
+    busy(false);
   }
   function reset() {
     root.hidden = !dashboard.onboardingEnabled;
@@ -73,6 +80,39 @@
     if (allowReport && data?.report_version) return data;
     return Array.isArray(data) ? data : [data];
   }
+  imports.forEach((button, i) => button.onclick = () => {
+    const id = sequence;
+    picker.value = "";
+    picker.multiple = i === 0;
+    picker.onchange = async () => {
+      const files = Array.from(picker.files);
+      picker.value = "";
+      if (id !== sequence || !files.length) return;
+      busy(true);
+      try {
+        if (files.reduce((sum, file) => sum + file.size, 0) > 4 * 1024 * 1024) {
+          throw new Error("评测请求最大为 4 MiB。");
+        }
+        const decoder = new TextDecoder("utf-8", {fatal:true});
+        const docs = [];
+        for (const file of files) {
+          const text = decoder.decode(await file.arrayBuffer());
+          if (id !== sequence) return;
+          if (!text.trim() || (files.length > 1 && text.trimStart().startsWith("["))) {
+            throw new Error("请选择非空文件。多选时只支持 JSONL。");
+          }
+          docs.push(text);
+        }
+        inputs[i].value = docs.join("\n");
+        invalidate();
+      } catch (error) {
+        if (id !== sequence) return;
+        feedback.textContent = error instanceof TypeError ? "请使用 UTF-8 编码的文件。" : error.message;
+        busy(false);
+      }
+    };
+    picker.click();
+  });
   function example() {
     const base = {schema_version:1, source_locale:"en-US", target_locale:"zh-Hans", domain:"game-ui",
                   provenance:{kind:"synthetic", license:"GPL-3.0-or-later"}};
@@ -105,6 +145,39 @@
       ${flags.length ? `<details open><summary>语义提示</summary><ul data-i18n-raw>${flags.map(c =>
         `<li>${num(c.confidence)} / 100 · ${esc(c.case_id)} · ${esc(c.kind)} · ${esc(c.code)} ${esc(c.avoided.concat(c.matched).join(" / "))}</li>`).join("")}</ul></details>` : ""}`;
   }
+  function usage(metrics, m) {
+    const any = ["input_tokens","output_tokens","requests","retries","latency_ms","cost","edit_ms"]
+      .some(k => metrics[k] != null);
+    if (!any) return "";
+    return `<div class="rowflex"><span>Token 入/出 <b>${m("input_tokens")} / ${m("output_tokens")}</b></span>
+      <span>请求 <b>${m("requests")}</b></span><span>重试 <b>${m("retries")}</b></span><span>累计请求耗时 <b>${m("latency_ms")} ms</b></span>
+      <span>费用 <b>${m("cost")}</b></span><span>每个通过用例的费用 <b>${m("cost_per_pass")}</b></span>
+      <span>人工修订 <b>${m("edit_ms")} ms</b></span></div>`;
+  }
+  function comparisonSummary(diff) {
+    if (!diff) return "";
+    const change = key => {
+      const n = diff.delta[key];
+      if (n == null) return "—";
+      return (n > 0 ? "+" : "") + esc(Number(n.toPrecision(9)));
+    };
+    return `<div class="eval-delta">
+      <strong>相对基线的变化</strong>
+      <div class="rowflex">
+        <span>通过用例 <b>${change("passed_cases")}</b></span>
+        <span>硬性失败 <b>${change("hard_failures")}</b></span>
+        <span>参考一致 <b>${change("reference_matches")}</b></span>
+      </div>
+      ${usage(diff.delta,change)}
+      <small>正值表示增加，横线表示缺少可比数据。</small></div>`;
+  }
+  function validationSummary(result) {
+    feedback.innerHTML = `<div class="note rowflex"><strong class="ok">用例校验通过</strong>
+      <span>用例</span> ${num(result.case_count)} · <span>检查项</span> ${num(result.assertion_count)}
+      · <span>来源</span> <span data-i18n-raw>${esc(Object.keys(result.provenance_kinds).join(", "))}</span>
+      · <span>评测集指纹</span> <span class="mono" data-i18n-raw>${esc(result.fingerprint.slice(0,12))}</span></div>`;
+    busy(false);
+  }
   function render(result) {
     const diff = result.comparison, metrics = result.metrics, votes = result.blind_review;
     const m = key => metrics[key] == null ? "—" : esc(metrics[key]);
@@ -115,10 +188,8 @@
       <span>参考一致 <b>${result.references.matched} / ${result.references.total}</b></span>
       ${diff ? `<span>新增失败 <b>${diff.regressions.length}</b></span><span>已修复 <b>${diff.fixes.length}</b></span>` : ""}</div>
       ${semanticSummary(result.semantic_review)}
-      <div class="rowflex"><span>Token 入/出 <b>${m("input_tokens")} / ${m("output_tokens")}</b></span>
-      <span>请求 <b>${m("requests")}</b></span><span>重试 <b>${m("retries")}</b></span><span>累计请求耗时 <b>${m("latency_ms")} ms</b></span>
-      <span>费用 <b>${m("cost")}</b></span><span>每个通过用例的费用 <b>${m("cost_per_pass")}</b></span>
-      <span>人工修订 <b>${m("edit_ms")} ms</b></span></div>
+      ${usage(metrics,m) || "<small>未提供完整的用量、耗时或费用数据。</small>"}
+      ${comparisonSummary(diff)}
       ${votes ? `<div class="rowflex"><span>偏好候选 <b>${votes.candidate}</b></span><span>偏好基线 <b>${votes.baseline}</b></span>
         <span>相当 <b>${votes.tie}</b></span><span>均需修订 <b>${votes.revise}</b></span></div>` : ""}
       </div>${failed.length ? `<div class="scroll"><table><thead><tr><th>用例</th><th>检查项</th><th>失败原因</th></tr></thead>
@@ -127,7 +198,8 @@
     compare.hidden = true;
     output.hidden = false;
     root.querySelector(".taskgrid").hidden = false;
-    run.disabled = blind.disabled = false;
+    $("evalHint").hidden = false;
+    busy(false);
   }
   function startReview(payload, result) {
     const lookup = arr => new Map(arr.map(x => [x.case_id,x.text]));
@@ -155,24 +227,40 @@
       });
     }
     root.querySelector(".taskgrid").hidden = true;
+    $("evalHint").hidden = true;
     compare.hidden = false;
     next();
   }
-  async function evaluate(blinded) {
+  async function evaluate(blinded, validateOnly = false) {
     invalidate();
     const id = sequence;
-    run.disabled = blind.disabled = true;
+    busy(true);
     try {
-      const payload = {suite:suite.value,cases:read(cases),candidates:read(candidates),baseline:read(baseline,true)};
-      if (blinded && !Array.isArray(payload.baseline)) throw new Error("匿名对比需要两组译文。");
+      // Preserve duplicate members, number spelling and JSONL lines for the shared decoder.
+      const payload = {suite:suite.value,cases:cases.value};
+      if (validateOnly) payload.validate_only = true;
+      else {
+        payload.candidates = candidates.value;
+        if (baseline.value.trim()) payload.baseline = baseline.value;
+      }
+      if (blinded && !baseline.value.trim()) throw new Error("匿名对比需要两组译文。");
+      if (new Blob([JSON.stringify(payload)]).size > 4 * 1024 * 1024) throw new Error("评测请求最大为 4 MiB。");
       const result = await postApi("/api/quality/evaluate",payload);
       if (id !== sequence) return;
-      if (blinded) startReview(payload,result);
-      else render(result);
+      if (validateOnly) return validationSummary(result);
+      if (blinded) {
+        const other = read(baseline,true);
+        if (!Array.isArray(other)) throw new Error("匿名对比需要两组译文。");
+        startReview({cases:read(cases), candidates:read(candidates), baseline:other},result);
+      } else render(result);
     } catch (e) {
       if (id !== sequence) return;
-      feedback.textContent = e instanceof SyntaxError ? "请检查 JSON 或 JSONL 格式。" : e.message;
-      run.disabled = blind.disabled = false;
+      if (e.message === "Invalid baseline metrics" || e.message?.startsWith("Inconsistent baseline metric:")) {
+        feedback.textContent = "基线指标缺失或与逐例结果不一致。请重新导出报告，或使用原始基线译文。";
+      } else {
+        feedback.textContent = e instanceof SyntaxError ? "请检查 JSON 或 JSONL 格式。" : e.message;
+      }
+      busy(false);
     }
   }
   inputs.forEach(field => field.addEventListener("input",invalidate));
@@ -180,6 +268,7 @@
   demo.onclick = example;
   $("evalClear").onclick = reset;
   run.onclick = () => evaluate(false);
+  validate.onclick = () => evaluate(false,true);
   blind.onclick = () => evaluate(true);
   $("evalExport").onclick = () => {
     if (window.self !== window.top) {

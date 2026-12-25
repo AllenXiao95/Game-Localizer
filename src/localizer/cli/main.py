@@ -55,38 +55,42 @@ app = typer.Typer(no_args_is_help=True, help="Game localization framework")
 
 @app.command("quality-eval")
 def quality_eval(
-    cases: Path = typer.Option(..., "--cases"),
-    candidates: Path = typer.Option(..., "--candidates"),
+    cases: List[Path] = typer.Option(..., "--cases", help="Repeat to combine files from one suite."),
+    candidates: Optional[Path] = typer.Option(None, "--candidates"),
     baseline: Optional[Path] = typer.Option(None, "--baseline"),
     suite: str = typer.Option("dev", "--suite"),
     review_threshold: int = typer.Option(80, "--review-threshold", min=0, max=100),
     report: Optional[Path] = typer.Option(None, "--report"),
+    validate_only: bool = typer.Option(False, "--validate-only", help="Validate cases without candidates or scoring."),
 ) -> None:
-    """Compare offline JSONL candidates against EvalCase v1 without loading a project."""
-    from localizer.application.quality_eval import evaluate
-
-    def read(path, allow_report=False):
-        content = path.read_text(encoding="utf-8-sig").strip()
-        if content.startswith("[") or allow_report:
-            try:
-                value = json.loads(content)
-                if isinstance(value, list) or (isinstance(value, dict) and "report_version" in value):
-                    return value
-            except json.JSONDecodeError:
-                pass
-        return [json.loads(line) for line in content.splitlines() if line.strip()]
+    """Validate or compare offline EvalCase v1 files without loading a project."""
+    from localizer.application.eval_cases import case_index, manifest, read_utf8
+    from localizer.application.quality_eval import evaluate_index
 
     try:
-        if report and report.resolve() in {p.resolve() for p in (cases, candidates, baseline) if p}:
+        inputs = [*cases, candidates, baseline]
+        if report and any(p and (report.resolve() == p.resolve() or (report.exists() and report.samefile(p)))
+                          for p in inputs):
             raise ValueError("Choose a report path separate from evaluation inputs")
-        result = evaluate(read(cases), read(candidates), suite=suite, review_threshold=review_threshold,
-                          baseline=read(baseline, True) if baseline else None)
+        for path in cases:
+            if path.parent.name in ("dev", "locked") and path.parent.parent.name == "cases" and path.parent.name != suite:
+                raise ValueError(f"{path.name}: suite directory does not match --suite")
+        index = case_index(None, suite, files=cases)
+        if validate_only:
+            if candidates or baseline:
+                raise ValueError("--validate-only takes no candidates or baseline")
+            result = manifest(index, suite)
+        else:
+            if not candidates:
+                raise ValueError("Provide --candidates or use --validate-only")
+            result = evaluate_index(index, read_utf8(candidates), suite=suite, review_threshold=review_threshold,
+                                    baseline=read_utf8(baseline) if baseline else None)
         if report:
             AtomicIO.write_json(report, result)
         typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, OSError, RecursionError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    if not result["gate_passed"]:
+    if not validate_only and not result["gate_passed"]:
         raise typer.Exit(1)
 
 

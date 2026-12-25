@@ -197,6 +197,15 @@
   #qualityEval td { white-space:pre-wrap; overflow-wrap:anywhere; }
   #qualityEval .scroll { max-height:360px; }
   #qualityEval .rowflex { gap:8px 14px; }
+  #qualityEval .eval-field { min-width:0; }
+  #qualityEval .eval-field .rowflex { justify-content:space-between; flex-wrap:nowrap; }
+  #qualityEval .eval-field button { flex-shrink:0; min-height:32px; padding:4px 10px; font-size:12px; }
+  #qualityEval .eval-field textarea { margin-top:8px; width:100%; }
+  #qualityEval .eval-delta { margin-top:10px; border-top:1px solid var(--border); padding:10px 0; }
+  @media (max-width:620px) {
+    #qualityEval > .actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  }
+  #evalMessage { overflow-wrap:anywhere; }
   #configMessage:not(:empty) { margin-top:14px; padding:9px 12px; font-size:13px; }
   #configBackup { margin-top:10px; }
   @media(max-width:1160px) {
@@ -535,11 +544,26 @@
       <div class="taskgrid">
         <label>评测集<select id="evalSuite"><option value="dev">开发集</option><option value="locked">锁定集</option></select></label>
         <button class="secondary" id="evalDemo" type="button">载入示例</button>
-        <label class="wide">用例（JSONL）<textarea id="evalCases" spellcheck="false" data-i18n-raw></textarea></label>
-        <label>候选译文（JSONL）<textarea id="evalCandidates" spellcheck="false" data-i18n-raw></textarea></label>
-        <label>可选基线（译文或报告）<textarea id="evalBaseline" spellcheck="false" data-i18n-raw></textarea></label>
+        <div class="wide eval-field">
+          <div class="rowflex"><label for="evalCases">用例（JSONL）</label>
+            <button class="secondary" id="evalImportCases" type="button">导入用例文件</button></div>
+          <textarea id="evalCases" spellcheck="false" data-i18n-raw></textarea>
+        </div>
+        <div class="eval-field">
+          <div class="rowflex"><label for="evalCandidates">候选译文（JSONL）</label>
+            <button class="secondary" id="evalImportCandidates" type="button">导入候选</button></div>
+          <textarea id="evalCandidates" spellcheck="false" data-i18n-raw></textarea>
+        </div>
+        <div class="eval-field">
+          <div class="rowflex"><label for="evalBaseline">可选基线（译文或报告）</label>
+            <button class="secondary" id="evalImportBaseline" type="button">导入基线</button></div>
+          <textarea id="evalBaseline" spellcheck="false" data-i18n-raw></textarea>
+        </div>
       </div>
+      <input type="file" hidden accept=".jsonl,.json" id="evalFile">
+      <p class="muted" id="evalHint">同一评测集可多选 JSONL 用例文件。仅校验用例时无需译文。</p>
       <div class="actions"><button class="secondary" id="evalClear" type="button">清空评测</button>
+        <button class="secondary" id="evalValidate" type="button">校验用例</button>
         <button class="secondary" id="evalBlind" type="button">匿名对比译文</button>
         <button class="action" id="evalRun" type="button">运行评测</button></div>
       <div id="evalMessage" role="status" aria-live="polite"></div>
