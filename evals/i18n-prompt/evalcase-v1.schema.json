@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Public EvalCase v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "source_locale", "target_locale", "domain", "source", "assertions", "provenance"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "id": {"type": "string", "description": "lowercase ASCII segments separated by dots", "pattern": "^[a-z0-9][a-z0-9_-]*(?:\\.[a-z0-9][a-z0-9_-]*)+(?![\\s\\S])"},
+    "source_locale": {"$ref": "#/$defs/locale"},
+    "target_locale": {"$ref": "#/$defs/locale"},
+    "domain": {"$ref": "#/$defs/text"},
+    "source": {"$ref": "#/$defs/text"},
+    "context": {"type": "object"},
+    "required_tokens": {"$ref": "#/$defs/strings"},
+    "references": {"$ref": "#/$defs/strings"},
+    "difficulty": {"enum": ["basic", "intermediate", "advanced"]},
+    "tags": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*(?![\\s\\S])"}},
+    "assertions": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/assertion"}},
+    "provenance": {
+      "type": "object",
+      "required": ["kind", "license"],
+      "properties": {
+        "kind": {"enum": ["synthetic", "public-domain", "compatible-licensed", "authorized-regression"]},
+        "license": {
+          "$ref": "#/$defs/text",
+          "not": {"pattern": "^\\s*(?:[Uu][Nn][Kk][Nn][Oo][Ww][Nn]|[Ff][Aa][Ii][Rr]-[Uu][Ss][Ee])\\s*$"}
+        },
+        "source": {"$ref": "#/$defs/text"},
+        "transformation": {"$ref": "#/$defs/text"}
+      }
+    }
+  },
+  "$comment": "Required literals and custom placeholders can use the case-level tokens when params.tokens is absent.",
+  "if": {
+    "required": ["assertions"],
+    "properties": {
+      "assertions": {
+        "contains": {
+          "anyOf": [
+            {"properties": {"name": {"const": "required_tokens"}}},
+            {
+              "required": ["params"],
+              "properties": {
+                "name": {"const": "placeholder_integrity"},
+                "params": {"required": ["syntax"], "properties": {"syntax": {"const": "custom"}}}
+              }
+            }
+          ],
+          "not": {"required": ["params"], "properties": {"params": {"required": ["tokens"]}}}
+        }
+      }
+    }
+  },
+  "then": {"required": ["required_tokens"], "properties": {"required_tokens": {"$ref": "#/$defs/tokens"}}},
+  "$defs": {
+    "text": {"type": "string", "description": "nonblank text", "pattern": "\\S"},
+    "strings": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+    "tokens": {"$ref": "#/$defs/strings", "minItems": 1, "maxItems": 128},
+    "positive": {"type": "integer", "minimum": 1},
+    "locale": {
+      "description": "a locale such as en-US or zh-Hans",
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?(?:-(?:[0-9][a-z0-9]{3}|[a-z0-9]{5,8}))*(?![\\s\\S])"
+    },
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "severity"],
+      "properties": {
+        "name": {"enum": ["protocol_complete", "placeholder_integrity", "number_fidelity", "max_chars", "required_tokens", "forbidden_renderings"]},
+        "severity": {"enum": ["hard", "report"]},
+        "params": {"type": "object"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"name": {"const": "protocol_complete"}}},
+          "then": {"properties": {"params": {
+            "additionalProperties": false,
+            "properties": {
+              "expected_items": {"$ref": "#/$defs/positive"},
+              "terminator": {"$ref": "#/$defs/text"},
+              "allow_extra_items": {"type": "boolean"}
+            }
+          }}}
+        },
+        {
+          "if": {"properties": {"name": {"const": "placeholder_integrity"}}},
+          "then": {"properties": {"params": {
+            "additionalProperties": false,
+            "properties": {
+              "syntax": {"enum": ["auto", "printf", "python", "icu", "custom"]},
+              "allow_reorder": {"type": "boolean"},
+              "tokens": {"$ref": "#/$defs/tokens"}
+            }
+          }}}
+        },
+        {
+          "if": {"properties": {"name": {"const": "number_fidelity"}}},
+          "then": {"properties": {"params": {"maxProperties": 0}}}
+        },
+        {
+          "if": {"properties": {"name": {"const": "max_chars"}}},
+          "then": {
+            "required": ["params"],
+            "properties": {"params": {
+              "additionalProperties": false, "required": ["limit"],
+              "properties": {"limit": {"$ref": "#/$defs/positive"}}
+            }}
+          }
+        },
+        {
+          "if": {"properties": {"name": {"enum": ["required_tokens", "forbidden_renderings"]}}},
+          "then": {"properties": {"params": {
+            "additionalProperties": false,
+            "properties": {"tokens": {"$ref": "#/$defs/tokens"}}
+          }}}
+        },
+        {
+          "if": {"properties": {"name": {"const": "forbidden_renderings"}}},
+          "then": {"required": ["params"], "properties": {"params": {"required": ["tokens"]}}}
+        }
+      ]
+    }
+  }
+}

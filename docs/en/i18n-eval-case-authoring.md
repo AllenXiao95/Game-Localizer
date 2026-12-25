@@ -15,6 +15,25 @@ Development cases may help authors develop prompts. Locked cases must be exclude
 background, and few-shot composition, including their answers. A public `locked/` file is not
 secret; do not commit confidential data there.
 
+## Check a file offline
+
+Save the valid example below as `cases.jsonl` with one object per line. From the repository
+root, install the authoring dependency once, then run the validator.
+
+```sh
+python -m pip install -r evals/i18n-prompt/requirements.txt
+python evals/i18n-prompt/validate_cases.py cases.jsonl
+```
+
+Pass multiple paths to check for duplicate IDs across files. The command reads only the named
+files and the local `evals/i18n-prompt/evalcase-v1.schema.json` (JSON Schema Draft 2020-12).
+It exits with status 2 on the first error and reports its file and line. For example,
+`cases.jsonl:3: $.assertions[1].name` points to the second assertion on line 3.
+
+The schema rejects unknown top-level fields. Keep attribution details in `provenance` and
+case-specific context in `context`. Use integer literals such as `1` for versions and counts.
+Validation cannot establish redistribution rights or translation quality.
+
 ## Choose the case
 
 - Set `schema_version` to `1`. Use a stable lowercase ASCII `id` with dot-separated segments,
