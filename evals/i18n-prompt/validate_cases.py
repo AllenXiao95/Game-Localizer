@@ -31,17 +31,25 @@ def _invalid_constant(_):
     raise ValueError("non-finite number in JSON")
 
 
+def _unique_members(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate object member")
+    return obj
+
+
 def validate(paths):
     seen = {}
     for path in paths:
         start = len(seen)
-        with path.open(encoding="utf-8-sig") as stream:
-            for number, line in enumerate(stream, 1):
-                if not line.strip():
-                    continue
+        with path.open("rb") as stream:
+            for number, raw in enumerate(stream, 1):
                 location = f"{path}:{number}"
                 try:
-                    case = json.loads(line, parse_constant=_invalid_constant)
+                    line = raw.decode("utf-8-sig" if number == 1 else "utf-8")
+                    if not line.strip():
+                        continue
+                    case = json.loads(line, parse_constant=_invalid_constant, object_pairs_hook=_unique_members)
                 except ValueError as error:
                     raise ValueError(f"{location}: invalid JSON: {error}") from error
                 error = next(VALIDATOR.iter_errors(case), None)

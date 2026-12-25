@@ -77,8 +77,15 @@ class EvalCaseTests(unittest.TestCase):
             first.write_bytes((line + "\r\n").encode("utf-8-sig"))
             self.assertEqual(validate([first]), 1)
             bad = dict(CASE, assertions=CASE["assertions"] + [{"name": "unknown", "severity": "hard"}])
-            for text, field in [(line, "$.id"), (json.dumps(bad), "$.assertions[1].name"), ("{", "JSON")]:
-                second.write_bytes(("\r\n" + text).encode("utf-8"))
+            duplicate = line.replace('"name":', '"name": "unknown", "name":')
+            for data, field in [
+                (line.encode(), "$.id"),
+                (json.dumps(bad).encode(), "$.assertions[1].name"),
+                (b"{", "JSON"),
+                (duplicate.encode(), "duplicate object member"),
+                (b"\xff", "utf-8"),
+            ]:
+                second.write_bytes(b"\r\n" + data)
                 with self.assertRaises(ValueError) as error:
                     validate([first, second])
                 self.assertIn("two.jsonl:2:", str(error.exception))
