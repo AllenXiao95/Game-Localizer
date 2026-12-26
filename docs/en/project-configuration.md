@@ -321,6 +321,8 @@ Common fields include `type`, `prefix`, `versioned_prefix`, and remote `timeout_
 
 Credential fields always contain environment-variable names.
 
+On Windows, GitHub publishing uses the native certificate chain through `truststore` when available. Without the desktop extras, the base installation includes `certifi` to supplement Python's default roots. Setting `SSL_CERT_FILE` or `SSL_CERT_DIR` keeps Python's own CA configuration. If verification fails, check the reported host's certificate chain and the CA settings of the publishing process.
+
 ## Validation order after changes
 
 ```powershell
