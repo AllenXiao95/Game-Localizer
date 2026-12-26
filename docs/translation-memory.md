@@ -2,6 +2,8 @@
 
 **中文** | [English](en/translation-memory.md)
 
+迁移后或复用异常时，可先运行 [TM 健康审计](tm-audit.md)，核对持久记录与当前环境，不写回数据库。
+
 ## 基本概念
 
 TM（Translation Memory，翻译记忆）保存已经产生的译文，供后续版本复用。当前项目使用 SQLite，而不是一个简单的“源文 → 译文”字典，因为还需要记录：

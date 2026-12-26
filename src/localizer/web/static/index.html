@@ -188,6 +188,30 @@
   .resource-coverage .rowflex { gap:8px 16px; margin-bottom:6px; }
   .resource-coverage ul { max-height:165px; overflow:auto; margin:6px 0; padding-inline-start:22px; }
   .resource-coverage summary { cursor:pointer; padding:4px 0; }
+  body:not([data-view="tm"]) #tmAudit, #tmAudit[hidden], #tmAudit [hidden] { display:none; }
+  #tmAudit { margin:22px 0 16px; }
+  #tmAudit h2 { font:600 21px/1.4 var(--serif); margin:0; }
+  #tmAudit .rowflex { flex-wrap:wrap; gap:8px 12px; }
+  #tmAudit .muted { font-size:13px; }
+  #tmAudit p { margin:6px 0 16px; }
+  #tmAudit :is(#tmAuditRun,#tmAuditExport) { margin-left:auto; }
+  #tmAuditMessage:empty { display:none; }
+  #tmAuditMessage:not(:empty) { margin-top:12px; }
+  #tmAuditStats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:18px 0 12px; }
+  #tmAuditStats div { background:var(--bg); border-radius:10px; padding:10px 14px; font-size:12px; color:var(--muted); }
+  #tmAuditStats strong { display:block; font-size:20px; font-variant-numeric:tabular-nums; color:var(--fg); }
+  #tmAuditOverview { margin:12px 0; }
+  #tmAuditRows { max-height:340px; overflow:auto; margin-top:10px; }
+  #tmAuditRows details { padding:10px 0; border-top:1px solid var(--border); }
+  #tmAuditRows summary { width:100%; color:var(--fg); }
+  #tmAuditRows summary small { display:inline-block; white-space:nowrap; font-size:12px; color:var(--muted); }
+  #tmAudit pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+  #tmAuditDetails { margin-top:14px; }
+  #tmAuditReport { margin-top:8px; font:12px/1.55 var(--mono); }
+  @media (max-width:720px) {
+    #tmAuditStats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #tmAudit .rowflex :is(button, select, label) { width:100%; }
+  }
   #qualityEval { margin:16px 0; }
   #qualityEval summary { font-weight:600; color:var(--fg); cursor:pointer; }
   #qualityEval :is(.actions,.note,.taskgrid,.scroll) { margin-top:14px; }
@@ -537,6 +561,39 @@
   <section id="projectStateSection" hidden>
     <h1>项目状态</h1>
     <div id="tmPanel"><div class="empty">载入中…</div></div>
+    <section class="sheet" id="tmAudit" aria-labelledby="tmAuditHeading" hidden>
+      <div class="rowflex"><h2 id="tmAuditHeading">TM 健康审计</h2><span class="chip">只读检查</span></div>
+      <p class="muted">检查数据库、记录来源和原文版本。审计不会改写 TM 或调用模型，发布仍由质量门控决定。</p>
+      <div class="rowflex">
+        <label for="tmAuditScope">检查范围</label>
+        <select id="tmAuditScope">
+          <option value="active">TM 与当前资源</option>
+          <option value="all" id="tmAuditAll">TM 与所有资源环境</option>
+          <option value="tm">仅检查 TM</option>
+        </select>
+        <button type="button" id="tmAuditRun" class="action">运行审计</button>
+      </div>
+      <div role="status" aria-live="polite" id="tmAuditMessage"></div>
+      <div id="tmAuditResult" hidden>
+        <div id="tmAuditStats"></div>
+        <div id="tmAuditOverview" class="rowflex"></div>
+        <div class="rowflex">
+          <label for="tmAuditFilter">审计发现</label>
+          <select id="tmAuditFilter">
+            <option value="">全部级别</option>
+            <option value="error">错误</option>
+            <option value="warning">警告</option>
+            <option value="info">提示</option>
+          </select>
+          <button id="tmAuditExport" class="secondary" type="button">导出审计报告</button>
+        </div>
+        <div id="tmAuditRows"></div>
+        <details id="tmAuditDetails">
+          <summary>查看 JSON 报告</summary>
+          <textarea id="tmAuditReport" aria-label="tm-audit.json" rows="8" readonly data-i18n-raw></textarea>
+        </details>
+      </div>
+    </section>
     <details id="qualityEval" class="sheet" hidden>
       <summary>离线翻译评测</summary>
       <p class="muted">使用 EvalCase v1 与候选译文对比历史结果。数据仅在本机处理，不调用模型，不写入 TM。</p>

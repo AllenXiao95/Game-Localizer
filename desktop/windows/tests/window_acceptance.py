@@ -761,6 +761,9 @@ def verify_yaml_onboarding(opened, scratch, result_dir):
         assert dashboard_json(url, "api/overview")["tm"]["formal"] == 2
         assert before == (original.read_bytes(), target.read_bytes())
         window.screenshot(result_dir / "yaml-reviewed.png")
+        verify_tm_audit(window, dashboard, result_dir)
+        assert dashboard_json(url, "api/overview")["tm"]["formal"] == 2
+        assert before == (original.read_bytes(), target.read_bytes())
         dashboard("""(() => {
           document.getElementById("qualityEval").open = true;
           document.getElementById("evalDemo").click();
@@ -798,11 +801,42 @@ def verify_yaml_onboarding(opened, scratch, result_dir):
         window.screenshot(result_dir / "quality-baseline-refused.png")
         elapsed = timed_close(window, dashboard_json(url, "api/health"), False)
     return {"formal": 2, "tmHits": 2, "pendingBefore": 2, "pendingAfter": 0,
+            "tmAudit": {"formal": 2, "partialCoverage": True, "copySelected": True,
+                        "sameRevision": True, "tmOnly": True},
             "qualityEvaluation": {"passed": evaluation["passed_cases"], "fixes": 2, "blindComparisons": 3,
                                   "tmUnchanged": True, "policyComparison": True, "semanticCases": 2,
                                   "validation": True, "provenance": True, "referenceDelta": 1,
                                   "boundariesPassed": True, "inconsistentBaselineRefused": True},
             "sourceUnchanged": True, "unrecognized": 1, "empty": 1, "paired": 1, "closeMs": elapsed}
+
+
+def verify_tm_audit(window, dashboard, result_dir):
+    def inspect():
+        dashboard("document.getElementById('tmAuditRun').click()")
+        eventually(lambda: dashboard("!document.getElementById('tmAuditResult').hidden"), "TM audit")
+        return dashboard("JSON.parse(document.getElementById('tmAuditReport').value)")
+
+    active = inspect()
+    assert active["subject"]["scope"] == "active" and active["subject"]["tm_revision"]
+    assert active["storage"]["backup"] == "ok" and active["summary"]["formal"] == 2
+    assert active["correlation"]["status"] == "partial" and active["summary"]["unreachable"] is None
+    assert active["summary"]["findings_by_code"] == {"snapshot_incomplete": 1}
+    dashboard("document.getElementById('tmAudit').scrollIntoView({block:'center'})")
+    window.screenshot(result_dir / "tm-health.png")
+    dashboard("document.getElementById('tmAuditExport').click()")
+    assert dashboard("""(() => {
+      const field = document.getElementById('tmAuditReport');
+      return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+    })()""")
+    dashboard("""(() => {
+      const scope = document.getElementById('tmAuditScope');
+      scope.value = 'tm';
+      scope.dispatchEvent(new Event('change'));
+    })()""")
+    assert dashboard("document.getElementById('tmAuditResult').hidden")
+    only = inspect()
+    assert only["correlation"]["status"] == "disabled" and not only["findings"]
+    assert only["subject"]["tm_revision"] == active["subject"]["tm_revision"]
 
 
 def verify_tasks(opened, scratch, example, result_dir):

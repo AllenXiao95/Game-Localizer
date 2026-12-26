@@ -19,7 +19,7 @@ class ResourceInventory:
     coverage: dict
 
 
-def inspect_resources(config: ProjectConfig) -> ResourceInventory:
+def inspect_resources(config: ProjectConfig, *, strict_scan: bool = False) -> ResourceInventory:
     root = config.paths.source.resolve()
     scanner = ResourceScanner()
     candidates, best, ignored = {}, {}, set()
@@ -29,7 +29,7 @@ def inspect_resources(config: ProjectConfig) -> ResourceInventory:
             source_locale=config.languages.source, target_locale=config.languages.target,
             options=spec.options,
         )
-        scan = scanner.scan(root, includes=spec.include, excludes=spec.exclude)
+        scan = scanner.scan(root, includes=spec.include, excludes=spec.exclude, strict=strict_scan)
         ignored.update(scan.ignored_symlinks)
         for resource in scan.resources:
             path = resource.absolute_path

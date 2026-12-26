@@ -2,6 +2,8 @@
 
 [中文](../translation-memory.md) | **English**
 
+Run a [TM health audit](tm-audit.md) after migration or unexpected reuse to check persisted records against the current environment without changing the database.
+
 ## Concepts
 
 Translation Memory (TM) stores translations for reuse in future versions. SQLite is used instead of a simple source-to-translation dictionary because the framework also records:

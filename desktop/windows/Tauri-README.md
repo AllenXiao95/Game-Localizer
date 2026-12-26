@@ -29,6 +29,10 @@
 
 若窗口提示缺少 `localizer-sidecar.exe` 或 `_internal\python310.dll`，请先将 ZIP 全部提取，保持这两项与窗口程序同目录。
 
+## 检查 TM 健康状态
+
+在支持本地任务的「翻译记忆库」中找到「TM 健康审计」，选择当前资源、全部资源环境或仅检查 TM，点击「运行审计」。展开一条发现可查看证据及后续建议。「导出审计报告」会选中 JSON 文本，可复制保存为 `tm-audit.json`。横线表示证据不足或未检查。审计不修改 TM、不调用模型，也不会替代发布门控。
+
 ## 从源码构建
 
 在 Windows x64 工作树中准备 Rust MSVC、Visual Studio C++ 构建工具、Windows SDK，以及含 PyInstaller 和项目 `tokenizer-huggingface`、`artifact-aes`、`publish-all`、`desktop-windows` extras 的 Python 3.10 环境。运行下列命令会重新构建服务和窗口，输出 `dist/game-localizer-desktop-windows-x64.zip`。
