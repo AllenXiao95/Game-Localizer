@@ -349,6 +349,8 @@ build:
 
 所有凭据字段保存的都只是环境变量名。
 
+Windows 上的 GitHub 发布优先通过 `truststore` 使用系统证书链验证。未安装桌面端依赖时，发布器用基础安装自带的 `certifi` 补充 Python 默认信任的根证书。若设置了 `SSL_CERT_FILE` 或 `SSL_CERT_DIR`，则沿用 Python 的证书配置。证书校验失败时，请检查报错域名的证书链和发布进程的 CA 设置。
+
 ## 配置修改后的验证顺序
 
 ```powershell

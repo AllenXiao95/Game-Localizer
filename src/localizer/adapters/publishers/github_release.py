@@ -79,16 +79,29 @@ class GitHubAPIError(RuntimeError):
 
 
 def _github_tls_context() -> Optional[ssl.SSLContext]:
-    # Keep an explicitly configured CA bundle or directory on the usual Python path.
-    if sys.platform != "win32" or os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+    if sys.platform != "win32":
         return None
-    try:
-        import truststore
-    except ImportError:
-        return None  # The source CLI can run without the Windows desktop extras.
-    # The Windows chain engine can retrieve missing intermediates when validating
-    # GitHub's API, uploads and redirected asset downloads.
-    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+    extra_roots = None
+    if not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        try:
+            import truststore
+        except ImportError:
+            # Source installs may lack the desktop extras and the upload host's issuer.
+            import certifi
+
+            extra_roots = certifi.where()
+        else:
+            # Windows can retrieve missing intermediates through the native chain engine.
+            return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+    # urllib's global opener can retain CA settings from an earlier dashboard task.
+    context = ssl.create_default_context()
+    if extra_roots:
+        context.load_verify_locations(cafile=extra_roots)
+    if ssl.HAS_ALPN:
+        context.set_alpn_protocols(["http/1.1"])
+    return context
 
 
 class UrllibGitHubReleaseClient:
@@ -212,7 +225,6 @@ class UrllibGitHubReleaseClient:
         accept: str = "application/vnd.github+json",
     ):
         headers = {
-            "Authorization": f"Bearer {self.token}",
             "Accept": accept,
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "game-localizer",
@@ -220,6 +232,8 @@ class UrllibGitHubReleaseClient:
         if content_type:
             headers["Content-Type"] = content_type
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        # Asset downloads can redirect to a separately signed URL on another host.
+        request.add_unredirected_header("Authorization", f"Bearer {self.token}")
         try:
             with urllib.request.urlopen(
                 request, timeout=self.timeout_seconds, context=self.tls_context
@@ -229,10 +243,13 @@ class UrllibGitHubReleaseClient:
             if exc.code == 404:
                 return 404, exc.read()
             raise GitHubAPIError(f"GitHub HTTP {exc.code}: {url}") from exc
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, ssl.SSLCertVerificationError):
+        except (urllib.error.URLError, ssl.SSLCertVerificationError) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                host = urllib.parse.urlsplit(url).hostname
+                detail = getattr(reason, "verify_message", None) or "CERTIFICATE_VERIFY_FAILED"
                 raise GitHubAPIError(
-                    "GitHub HTTPS certificate verification failed: "
-                    + (getattr(exc.reason, "verify_message", None) or str(exc.reason))
+                    f"GitHub HTTPS certificate verification failed during {method} {host}: "
+                    f"{detail}. Check the trusted CA certificates and SSL_CERT_FILE or SSL_CERT_DIR."
                 ) from exc
             raise GitHubAPIError(f"GitHub connection failed: {exc}") from exc
