@@ -238,6 +238,7 @@ class TaskService(_TaskQueue):
         self._preflights: Dict[str, dict] = {}
         self._is_busy = is_busy or self._local_busy
         self._maintenance_lock = maintenance_lock or threading.RLock()
+        self._audit_lock = threading.Lock()
 
     def use_project_config(self, config: ProjectConfig) -> None:
         """Called under the shared admission lock, with no active tasks."""
@@ -247,6 +248,19 @@ class TaskService(_TaskQueue):
 
     def list_profiles(self) -> list[dict]:
         return self.profiles.list()
+
+    def audit_tm(self, payload: Mapping[str, Any]) -> dict:
+        from localizer.application.tm_audit import audit_tm
+
+        if set(payload) - {"variant", "scope"} or not isinstance(payload.get("variant", ""), str):
+            raise ValueError("Expected only a resource variant and audit scope")
+        self._validate_variant(payload)
+        if not self._audit_lock.acquire(blocking=False):
+            raise ValueError("A TM audit is already running")
+        try:
+            return audit_tm(self.config, scope=payload.get("scope", "active"))
+        finally:
+            self._audit_lock.release()
 
     def evaluate_quality(self, payload: Mapping[str, Any]) -> dict:
         from localizer.application.eval_cases import case_index, manifest

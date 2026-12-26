@@ -10,7 +10,7 @@
 ## 已可验证的范围
 
 1. [离线评测与基线](m8-evalcase-v1-contract.md)（[#9](https://github.com/AllenXiao95/Game-Localizer/issues/9)）以独立用例检查候选输出。门槛覆盖重复、缺失、错序、变异和原本正确的反例。评测集与生产提示词隔离，人工偏好单独记录。
-2. [TM 复用策略](project-configuration.md)在同一批资源上对照新旧结果。验收同时检查应复用与应保留待译的条目，包括显式语境、分组变化、证据缺失、冲突、文件迁移和原文更新。规则与特定游戏和词语无关。这些结果只描述当前资源的决策，持久库内部健康审计仍由 [#8](https://github.com/AllenXiao95/Game-Localizer/issues/8) 跟进。
+2. [TM 复用策略](project-configuration.md)在同一批资源上对照新旧结果。验收同时检查应复用与应保留待译的条目，包括显式语境、分组变化、证据缺失、冲突、文件迁移和原文更新。规则与特定游戏和词语无关。持久状态可另行通过 [TM 健康审计](tm-audit.md) 检查。
 3. [执行预算](project-configuration.md)限制一次运行内的请求和 Token。验收包括乱序完成、重试计费、额度耗尽、部分成功恢复，以及全量 TM 命中时零模型调用。
 
 这些功能共用原有翻译计划、批次编排和质量门。离线评测可独立使用，无需安装 Agent 框架。[#10](https://github.com/AllenXiao95/Game-Localizer/issues/10) 的提示词补丁工作台和自动语义评审仍属后续范围。
@@ -103,24 +103,11 @@ Quality Engineering 是 M8 中最确定、即使未来不做 Agent 也有独立�
 
 ### 3.2 Deterministic TM Audit — #8
 
-TM audit 分成两个 domain：
+使用 [TM 健康审计](tm-audit.md) 在迁移、权威切换或资源更新后离线检查持久库。CLI、Web 和 Tauri 共用同一份版本化报告。该页面提供历史规则归属表和最小回归用例说明。
 
-**TM-internal audit** 可以直接检查：
-
-- SQLite schema / integrity / WAL / backup readiness；
-- formal / shadow / review / provenance 状态；
-- authority 组合、内部冲突、重复或不一致记录。
-
-**Project-correlated audit** 需要复用现有 application evidence：
-
-- 当前 source fingerprint drift；
-- orphan / unreachable coordinate；
-- coverage / match-scope / pending delta；
-- 与当前 TranslationUnit / TranslationPlan / QA 相关的异常。
-
-TM Auditor 不应自己实现 PO/YAML/JSON parser。
-
-该能力已有历史实现和测试资产，应以 **legacy behavior parity + 当前架构适配** 为目标，而不是从零另写第二套审计器。旧代码作为 executable specification / regression oracle 使用；最终实现仍复用当前 TM、Adapter、Planner、QA 等 application capability。
+- 库内检查覆盖 SQLite 完整性、临时备份、表与索引、身份与原文指纹、审核保护、来源和权威切换证据。
+- 关联检查通过既有资源扫描和 TranslationUnit 判断版本变化、可用历史命中和有限范围内的未见坐标。覆盖不完整时保留未知状态。
+- 日常翻译流程无需运行此检查。语言质量与发布仍由原有 QA、Validate 和 QualityGate 负责。报告不授权任何修改。
 
 ## 4. Track B — Controlled Intelligence
 

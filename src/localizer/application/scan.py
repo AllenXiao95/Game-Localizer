@@ -67,6 +67,7 @@ class ResourceScanner:
         *,
         includes: Sequence[str] = ("**/*",),
         excludes: Sequence[str] = (),
+        strict: bool = False,
     ) -> ScanResult:
         scan_root = Path(root).resolve(strict=True)
         if not scan_root.is_dir():
@@ -74,7 +75,10 @@ class ResourceScanner:
 
         resources: List[ScannedResource] = []
         ignored_symlinks: List[str] = []
-        for directory, dir_names, file_names in os.walk(scan_root, followlinks=False):
+        def fail(error):
+            raise error
+
+        for directory, dir_names, file_names in os.walk(scan_root, followlinks=False, onerror=fail if strict else None):
             directory_path = Path(directory)
             retained_dirs = []
             for name in dir_names:

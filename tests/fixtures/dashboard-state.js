@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const read = name => require("node:fs").readFileSync(process.argv[2] + "/" + name, "utf8");
 const scripts = [read("index.html").split("<script>")[1].split("</script>")[0],
-  ...["review-recovery.js", "project-history.js", "workflow-ux.js", "tm-onboarding.js"].map(read)];
+  ...["review-recovery.js", "project-history.js", "workflow-ux.js", "tm-onboarding.js", "tm-audit.js"].map(read)];
 const noop = () => {};
 
 function page() {
@@ -218,6 +218,32 @@ test("an old game cannot restore an import preview or upload into a new variant"
   finish('{"schema_version":1,"entries":[]}');
   await uploading;
   assert.equal(requests.length, 1);
+});
+
+test("TM audit ignores duplicate clicks and cannot restore a previous environment's snapshot", async () => {
+  const {get, requests, run} = page();
+  const button = get("tmAuditRun");
+  await button.onclick();
+  assert.equal(requests.length, 0, "read-only mode");
+  run("dashboard.onboardingEnabled=true; dashboard.onboarding.reset()");
+  const first = button.onclick();
+  await button.onclick();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, "/api/tm/audit");
+  run('selectedVariant="other"; dashboard.onboarding.reset()');
+  const second = button.onclick();
+  requests[0].send({subject:{variant:"first"}});
+  await first;
+  assert.equal(button.disabled, true);
+  assert.equal(get("tmAuditResult").hidden, true);
+  requests[1].send({subject:{variant:"other"}, summary:{findings_by_severity:{}},
+    storage:{}, correlation:{status:"unavailable"}, findings:[]});
+  await second;
+  assert.equal(button.disabled, false);
+  assert.equal(JSON.parse(get("tmAuditReport").value).subject.variant, "other");
+  get("tmAuditScope").onchange();
+  assert.equal(get("tmAuditReport").value, "");
+  assert.equal(get("tmAuditResult").hidden, true);
 });
 
 test("TM onboarding binds the review to its preview and refreshes coverage after inserting", async () => {

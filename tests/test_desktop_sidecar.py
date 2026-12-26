@@ -49,7 +49,7 @@ class DesktopSidecarTests(unittest.TestCase):
         original = self.config.read_bytes()
         with _DesktopServer(collector, base_config=base, writable=True) as server:
             for path in ("/api/config", "/api/config/tokenizer", "/api/config/tokenizer/download",
-                         "/api/config/validate", "/api/config/save"):
+                         "/api/config/validate", "/api/config/save", "/api/tm/audit"):
                 with self.subTest(path=path), closing(HTTPConnection(*server.address, timeout=5)) as http:
                     http.request("GET" if path in ("/api/config", "/api/config/tokenizer") else "POST", path, "{}", {
                         "Content-Type": "application/json", "X-Localizer-Action": "1",
@@ -223,7 +223,7 @@ class DesktopSidecarTests(unittest.TestCase):
                     self.assertEqual(overview["project"]["active_variant"], "test")
                     self.assertTrue(overview["tm"]["live_stats_disabled"])
                     for endpoint in ("task-profiles", "tasks/run", "tasks/publish", "review/commit",
-                                     "config/validate", "config/save", "config/tokenizer/download"):
+                                     "config/validate", "config/save", "config/tokenizer/download", "tm/audit"):
                         http.request("POST", "/api/" + endpoint, "{}", {
                             "Content-Type": "application/json", "X-Localizer-Action": "1",
                         })

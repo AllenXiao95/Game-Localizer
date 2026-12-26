@@ -51,6 +51,62 @@ from localizer.infrastructure.atomic_io import AtomicIO
 
 
 app = typer.Typer(no_args_is_help=True, help="Game localization framework")
+tm_app = typer.Typer(no_args_is_help=True, help="Inspect translation memory.")
+app.add_typer(tm_app, name="tm")
+
+
+def _audit_destination(config_path, config, report):
+    target = report or config.paths.workspace / "reports" / "tm-audit.json"
+    destination = target.resolve()
+    roots = [config.paths.source, *config.paths.sources.values()]
+    database = config.tm.database
+    protected = [config_path, database, config.rules.file, config.glossary.file,
+                 config.prompt.template, config.prompt.background, config.quality_gate.legacy_debt_baseline,
+                 config.review.decisions_file, *config.environment.dotenv_files]
+    if (target.is_symlink() or destination.suffix.lower() != ".json"
+            or any(root and destination.is_relative_to(root.resolve()) for root in roots)
+            or any(path and destination.is_relative_to(path.resolve()) for path in protected)):
+        raise ValueError("Choose a separate JSON report outside project inputs or use --stdout")
+    if destination.exists():
+        if not destination.is_file() or destination.stat().st_nlink != 1:
+            raise ValueError("Expected a regular audit report file")
+        previous = json.loads(destination.read_text(encoding="utf-8"))
+        if (not isinstance(previous, dict) or previous.get("kind") != "tm-audit"
+                or not isinstance(previous.get("subject"), dict)
+                or previous["subject"].get("project_id") != config.project.id):
+            raise ValueError("Refusing to replace an unrelated file")
+    return destination
+
+
+@tm_app.command("audit")
+def tm_audit(
+    config: Path = typer.Argument(..., exists=True, dir_okay=False),
+    variant: Optional[str] = typer.Option(None, "--variant"),
+    scope: str = typer.Option("active", "--scope", help="active, all configured variants, or tm only"),
+    report: Optional[Path] = typer.Option(None, "--report"),
+    stdout: bool = typer.Option(False, "--stdout", help="Do not save a report file."),
+) -> None:
+    """Inspect TM health offline. Only the requested report is written."""
+    from localizer.application.tm_audit import audit_tm
+    from localizer.config.loader import read_project_config
+
+    try:
+        loaded = read_project_config(config)
+        if variant and scope != "active":
+            raise ValueError("--variant requires --scope active")
+        if scope == "active":
+            loaded = loaded.for_variant(variant)
+        if stdout and report:
+            raise ValueError("--stdout and --report are mutually exclusive")
+        target = None if stdout else _audit_destination(config, loaded, report)
+        result = audit_tm(loaded, scope=scope)
+        if target:
+            AtomicIO.write_json(target, result)
+        _echo_json(result)
+    except (ValueError, OSError, ConfigLoadError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if result["summary"]["findings_by_severity"].get("error"):
+        raise typer.Exit(1)
 
 
 @app.command("quality-eval")

@@ -10,7 +10,7 @@
 ## Current verification scope
 
 1. [Offline evaluation and baselines](m8-evalcase-v1-contract.md) ([#9](https://github.com/AllenXiao95/Game-Localizer/issues/9)) check independently defined cases against candidates. Tests cover duplicate, missing, reordered and mutated items alongside valid controls. Evaluation data stays out of production prompts. Human preferences are reported separately.
-2. [TM reuse policies](project-configuration.md) compare outcomes on the same resource snapshot. Tests cover safe reuse and abstention across explicit roles, group changes, missing evidence, conflicting approvals, file moves and source edits. These decisions concern the active resources. Persistent TM health checks remain tracked by [#8](https://github.com/AllenXiao95/Game-Localizer/issues/8).
+2. [TM reuse policies](project-configuration.md) compare outcomes on the same resource snapshot. Tests cover safe reuse and abstention across explicit roles, group changes, missing evidence, conflicting approvals, file moves and source edits. [TM health audit](tm-audit.md) separately examines the persistent state.
 3. [Execution budgets](project-configuration.md) limit requests and tokens per run. Tests cover out-of-order completion, retries, exhaustion, partial recovery and zero model calls on full TM coverage.
 
 These features use the existing translation plan, batch orchestrator and quality gate. Offline evaluation runs independently without an agent framework. The Prompt Workbench in [#10](https://github.com/AllenXiao95/Game-Localizer/issues/10) and automated semantic judging remain future work.
@@ -103,24 +103,11 @@ The shared EvalCase v1 contract was frozen by #32 / #33. Existing #13 and #15 co
 
 ### 3.2 Deterministic TM Audit — #8
 
-TM audit has two domains.
+Use the [TM health audit](tm-audit.md) after a migration, change of authority or resource update. CLI, Web and Tauri share one offline, versioned report. The guide maps historical rules to current owners and minimal regression cases.
 
-**TM-internal audit** may directly inspect:
-
-- SQLite schema / integrity / WAL / backup readiness;
-- formal / shadow / review / provenance state;
-- authority combinations, internal conflicts, duplicates, or inconsistent records.
-
-**Project-correlated audit** should reuse existing application evidence for:
-
-- current source-fingerprint drift;
-- orphan / unreachable coordinates;
-- coverage / match-scope / pending deltas;
-- anomalies correlated with current TranslationUnit / TranslationPlan / QA state.
-
-The TM Auditor must not grow its own PO/YAML/JSON parser.
-
-Historical audit implementation and tests already exist. The goal is therefore **legacy behavior parity plus adaptation into the current architecture**, not writing a second auditor from scratch. Legacy code acts as an executable specification / regression oracle while the final implementation reuses current TM, Adapter, Planner, and QA capabilities.
+- Internal checks cover SQLite integrity, temporary backup, tables, indexes, identity, source fingerprints, review protection, provenance and cutover evidence.
+- Project correlation uses existing resource inventory and TranslationUnit evidence for changed versions, usable history matches and narrowly scoped missing coordinates. Insufficient coverage leaves counts unknown.
+- Running the audit is optional. QA, Validate and QualityGate retain responsibility for language quality and release decisions. The report grants no write authority.
 
 ## 4. Track B — Controlled Intelligence
 

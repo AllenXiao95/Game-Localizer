@@ -49,6 +49,7 @@
     $("onboardResult").hidden = true;
     root.hidden = !dashboard.onboardingEnabled;
     dashboard.qualityEval?.reset();
+    dashboard.tmAudit?.reset();
     $("onboardSource").textContent = [
       overview?.project?.id, selectedVariant, overview?.paths?.source?.path,
     ].filter(Boolean).join("  ·  ");
@@ -144,6 +145,7 @@
         });
         if (!current()) return;
         invalidatePreflight();
+        dashboard.tmAudit?.reset();
         await refresh(null, false);
         if (!current()) return;
       } else {
