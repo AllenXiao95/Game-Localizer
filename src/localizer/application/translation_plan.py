@@ -67,6 +67,7 @@ class TranslationPlan:
     decisions: Mapping[str, ReuseDecision] = field(default_factory=dict)
     reuse_analysis: Mapping = field(default_factory=dict)
     neighbors: Mapping[str, tuple] = field(default_factory=dict, repr=False)
+    prompt_bundle_revision: str = ""
 
     @property
     def requires_review(self) -> int:

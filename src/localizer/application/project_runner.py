@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from queue import SimpleQueue
@@ -28,6 +28,7 @@ from localizer.application.local_build import (
     resolve_run_output,
 )
 from localizer.application.prompt import PromptComposer, terms_for_units
+from localizer.application.prompt_bundle import baseline_status, bundle_manifest, material_text, read_materials
 from localizer.application.quality_gate import (
     PROVENANCE_THIS_RUN,
     LegacyDebtBaseline,
@@ -292,18 +293,22 @@ class ProjectRunner:
 
     def plan(self) -> TranslationPlan:
         """构建 WebUI 预检与正式执行共同使用的只读翻译计划。"""
+        materials = read_materials(self.config)
         with SQLiteTranslationMemory(self.config.tm.database, read_only=True) as tm:
-            return self._plan_with_tm(tm, *self._rules())
+            return self._plan_with_tm(tm, materials, *self._rules(materials))
 
     def plan_for_review(self, tm: SQLiteTranslationMemory) -> Tuple[TranslationPlan, LocalBuildPipeline]:
         """Plan and inspect candidate translations with the same rules and TM snapshot."""
         if tm.path != self.config.tm.database.resolve():
             raise ValueError("translation plan requires the configured project TM")
-        rule, terms = self._rules()
-        return self._plan_with_tm(tm, rule, terms), LocalBuildPipeline(validation_rule=rule, glossary_terms=terms)
+        materials = read_materials(self.config)
+        rule, terms = self._rules(materials)
+        plan = self._plan_with_tm(tm, materials, rule, terms)
+        return plan, LocalBuildPipeline(validation_rule=rule, glossary_terms=terms)
 
     def _plan_with_tm(
-        self, tm: SQLiteTranslationMemory, validation_rule: ValidationRule, terms: Tuple[GlossaryTerm, ...],
+        self, tm: SQLiteTranslationMemory, materials: dict[str, bytes],
+        validation_rule: ValidationRule, terms: Tuple[GlossaryTerm, ...],
     ) -> TranslationPlan:
         inventory = inspect_resources(self.config)
         resources = inventory.resources
@@ -315,23 +320,26 @@ class ProjectRunner:
             )
         prompt = self.config.prompt
         use_examples = prompt.tm_references == "reviewed"
-        return TranslationPlanner(
+        plan = TranslationPlanner(
             tm,
             validation_rule=validation_rule,
             global_exact_match=self.config.tm.global_exact_match,
             context_policy=self.config.tm.context_policy,
             review_threshold=self.config.tm.review_threshold,
             neighbor_context=prompt.neighbor_context == "same_group",
-            filter_rules=load_filter_rules(self.config.rules.file),
+            filter_rules=load_filter_rules(self.config.rules.file, text=material_text(materials["rules"])),
             reference_limit=prompt.reference_limit if use_examples else 0,
             reference_pipeline=LocalBuildPipeline(validation_rule=validation_rule, glossary_terms=terms),
-        ).build(resources, revision_materials=self._plan_revision_materials(), coverage=inventory.coverage)
+        ).build(resources, revision_materials=self._plan_revision_materials(materials), coverage=inventory.coverage)
+        return replace(plan, prompt_bundle_revision=bundle_manifest(self.config, materials)["revision"])
 
-    def _rules(self) -> Tuple[ValidationRule, Tuple[GlossaryTerm, ...]]:
+    def _rules(self, materials: dict[str, bytes]) -> Tuple[ValidationRule, Tuple[GlossaryTerm, ...]]:
         # Preflight must catch an invalid glossary even though it only uses the validation rule.
         languages = self.config.languages
-        return self._validation_rule(), GlossaryRepository(self.config.glossary.file).load(
-            language_pair=(languages.source, languages.target),
+        rule = load_validation_rule(self.config.rules.file, source_locale=languages.source,
+                                    text=material_text(materials["rules"]))
+        return rule, GlossaryRepository(self.config.glossary.file).parse(
+            material_text(materials["glossary"]), language_pair=(languages.source, languages.target),
         )
 
     def _validation_rule_for_test(self):
@@ -500,8 +508,15 @@ class ProjectRunner:
     ) -> ProjectRunResult:
         """Validate the output identity before any paid work or checkpoint mutation."""
         resolve_run_output(self.config.paths.output, mode=mode, run_id=run_id)
-        rule, terms = self._rules()
+        materials = read_materials(self.config)
+        manifest = bundle_manifest(self.config, materials)
+        baseline = baseline_status(self.config, manifest)
+        if baseline["status"] == "incomplete":
+            raise ValueError("A prompt decision is incomplete. Check the prompt workbench before running.")
+        rule, terms = self._rules(materials)
         run = _Run(run_id, mode, plan or self.plan(), rebuild, rule, terms)
+        if run.plan.prompt_bundle_revision and run.plan.prompt_bundle_revision != manifest["revision"]:
+            raise ValueError("Prompt materials changed. Refresh the translation plan.")
         run.plan.require_resolved_reviews()
         counter = self.prepare_translation_runtime() if run.provider_units else None
         groups: list[_ResourceGroup] = []
@@ -515,9 +530,12 @@ class ProjectRunner:
             if mode is BuildMode.RELEASE:
                 self._stage_reused(run)
             if run.provider_units:
-                self._translate(run, groups, counter)
+                self._translate(run, groups, counter, materials)
+            if (bundle_manifest(self.config, read_materials(self.config)) != manifest
+                    or baseline_status(self.config, manifest) != baseline):
+                raise ValueError("Prompt materials or baseline changed during translation. Refresh the plan.")
             self._commit_candidates(run, tm)
-            build = self._build(run, tm)
+            build = self._build(run, tm, manifest, baseline)
         return ProjectRunResult(
             build, run.extracted, run.plan.tm_hits, run.machine_successes, len(run.failed), rebuild
         )
@@ -532,12 +550,13 @@ class ProjectRunner:
                 )
             run.staged.append(self._machine_candidate_entry(unit, translation, run.run_id))
 
-    def _translate(self, run: _Run, groups: Sequence[_ResourceGroup], counter: TokenCounter) -> None:
+    def _translate(self, run: _Run, groups: Sequence[_ResourceGroup], counter: TokenCounter,
+                   materials: dict[str, bytes]) -> None:
         checkpoint = run.checkpoint
         assert checkpoint is not None
         prompt = self.config.prompt
-        template = prompt.template.read_text(encoding="utf-8")
-        background = prompt.background.read_text(encoding="utf-8") if prompt.background else ""
+        template = material_text(materials["prompt"])
+        background = material_text(materials.get("background", b""))
         glossary = terms_for_units((unit for _, group in groups for unit in group), run.terms)
         provider = self.config.provider
         concurrency = min(provider.concurrency, 64)
@@ -552,7 +571,7 @@ class ProjectRunner:
         profile = sha256(json.dumps([
             "prompt-v2", prompt.neighbor_context, template, background, provider.base_url, provider.model, provider.temperature,
             provider.context_window, provider.max_output_tokens, provider.custom_parameters,
-            str(provider.tokenizer), self.config.rules.file.read_text(encoding="utf-8"),
+            str(provider.tokenizer), material_text(materials["rules"]),
             prompt.reference_tokens, prompt.reference_limit, self.config.tm.context_policy,
         ], sort_keys=True).encode()).hexdigest()
         inputs = {}
@@ -640,14 +659,15 @@ class ProjectRunner:
             rejected,
         )
 
-    def _build(self, run: _Run, tm: SQLiteTranslationMemory) -> LocalBuildResult:
+    def _build(self, run: _Run, tm: SQLiteTranslationMemory, manifest: dict, prompt_baseline: dict) -> LocalBuildResult:
         lineage = self._run_lineage(run.rebuild.parent_run_id) if run.rebuild else ()
         evidence = run.save_evidence(self._runs_root, lineage)
         baseline = LegacyDebtBaseline.load(self.config.quality_gate.legacy_debt_baseline)
         pipeline = LocalBuildPipeline(
             validation_rule=run.rule, glossary_terms=run.terms, quality_gate=QualityGate(baseline)
         )
-        metadata = self._manifest_metadata(run.plan.resources, tm)
+        metadata = self._manifest_metadata(run.plan.resources, tm, manifest)
+        metadata["prompt_baseline"] = prompt_baseline
         metadata.update(evidence)
         metadata["batch_summary"] = run.checkpoint.batch_summary() if run.checkpoint else {}
         if run.rebuild:
@@ -726,16 +746,16 @@ class ProjectRunner:
                 return parent
         return ""
 
-    def _plan_revision_materials(self) -> Tuple[bytes, ...]:
+    def _plan_revision_materials(self, files: dict[str, bytes]) -> Tuple[bytes, ...]:
         config_data = _model_data(self.config)
         materials = [
             json.dumps(config_data, sort_keys=True, default=str).encode("utf-8"),
-            self.config.prompt.template.read_bytes(),
-            self.config.glossary.file.read_bytes(),
-            self.config.rules.file.read_bytes(),
+            files["prompt"],
+            files["glossary"],
+            files["rules"],
         ]
         if self.config.prompt.background is not None:
-            materials.append(self.config.prompt.background.read_bytes())
+            materials.append(files["background"])
         return tuple(materials)
 
     def _resources(self) -> Sequence[ResourceBuild]:
@@ -745,6 +765,7 @@ class ProjectRunner:
         self,
         resources: Sequence[ResourceBuild],
         tm: SQLiteTranslationMemory,
+        manifest: dict,
     ) -> dict:
         source_hasher = sha256()
         sources = ((item.adapter.scan(item.source).relative_path, item.source) for item in resources)
@@ -752,9 +773,7 @@ class ProjectRunner:
             source_hasher.update(relative.encode("utf-8"))
             source_hasher.update(path.read_bytes())
 
-        def digest(path: Path) -> str:
-            return sha256(Path(path).read_bytes()).hexdigest()
-
+        files = manifest["materials"]
         provider = self.config.provider
         metadata = {
             "game_version": self.config.project.game_version,
@@ -763,9 +782,10 @@ class ProjectRunner:
             "quality_level": "quality_gate_passed",
             "source_fingerprint": source_hasher.hexdigest(),
             "tm_revision": f"sqlite-schema-1-authoritative-{str(tm.is_authoritative()).lower()}",
-            "glossary_revision": digest(self.config.glossary.file),
-            "rules_revision": digest(self.config.rules.file),
-            "prompt_revision": digest(self.config.prompt.template),
+            "glossary_revision": files["glossary"]["sha256"],
+            "rules_revision": files["rules"]["sha256"],
+            "prompt_revision": files["prompt"]["sha256"],
+            "prompt_bundle": manifest,
             "provider": {
                 "type": provider.type,
                 "model": provider.model,

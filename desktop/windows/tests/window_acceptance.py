@@ -810,6 +810,108 @@ def verify_yaml_onboarding(opened, scratch, result_dir):
             "sourceUnchanged": True, "unrecognized": 1, "empty": 1, "paired": 1, "closeMs": elapsed}
 
 
+def verify_prompt_workbench(opened, scratch, example, result_dir):
+    """Exercise the bundled iframe, including copy export and a blocked decision."""
+    project = scratch / "提示词验收"
+    shutil.copytree(example, project)
+    config = project / "project.yaml"
+    prompt = project / "prompt.md"
+    original = prompt.read_bytes()
+    case = dict(schema_version=1, id="menu.start", domain="ui", source="Start %s",
+                source_locale="en-US", target_locale="zh-Hans", references=["开始 %s"],
+                assertions=[dict(name="placeholder_integrity", severity="hard")],
+                provenance=dict(kind="synthetic", license="CC0"))
+    good = dict(case_id=case["id"], text="开始 %s", metrics=dict(input_tokens=8, latency_ms=50))
+    bad = dict(case_id=case["id"], text="开始", metrics=dict(input_tokens=12, latency_ms=80))
+    with opened(settings=scratch / "提示词设置") as window:
+        window.choose(config)
+        url = window.ready("tauri-qa-game", config)
+        window.rendered_project(url)
+
+        def evaluate(expression):
+            return window.dashboard_js(url, expression)
+
+        def click(button):
+            evaluate(f"document.getElementById('prompt{button}').click()")
+
+        def fill(field, value):
+            literal = json.dumps(value if isinstance(value, str) else json.dumps(value))
+            evaluate(f"""(() => {{
+              const input = document.getElementById('prompt{field}');
+              input.value = {literal};
+              input.dispatchEvent(new Event('input', {{bubbles:true}}));
+            }})()""")
+
+        def ready(section):
+            eventually(lambda: evaluate(f"""document.getElementById('promptPanel').getAttribute('aria-busy') === 'false'
+                      && !!document.getElementById('prompt{section}').offsetWidth"""), "prompt " + section)
+
+        def export(button):
+            click(button)
+            return evaluate("""(() => {
+              const field = document.getElementById('promptJSON');
+              if (field.selectionStart === 0 && field.selectionEnd === field.value.length) return JSON.parse(field.value);
+            })()""")
+
+        eventually(lambda: evaluate("!document.getElementById('promptLink').hidden"), "workbench navigation")
+        click("Link")
+        ready("Controls")
+        assert evaluate("document.querySelectorAll('#promptMaterials h3').length") == 4
+        window.screenshot(result_dir / "prompt-inventory.png")
+        evaluate("document.getElementById('promptScaffold').open = true")
+        fill("Style", "Prefer brief action verbs.")
+        fill("Samples", "1")
+        click("Generate")
+        ready("Patch")
+        proposal = export("Export")
+        assert list(proposal["patches"]) == ["prompt"] and original == prompt.read_bytes()
+        fill("Cases", case)
+        fill("Before", good)
+        fill("After", bad)
+        click("Compare")
+        ready("Outcome")
+        fill("Reviewer", "desktop-reviewer")
+        click("Confirm")
+        assert evaluate("document.getElementById('promptAccept').disabled")
+        blocked = export("Report")
+        assert not blocked["gate_passed"] and blocked["comparison"]["regressions"]
+        fill("Before", bad)
+        fill("After", good)
+        assert evaluate("!document.getElementById('promptConfirm').checked")
+        click("Compare")
+        ready("Outcome")
+        result = export("Report")
+        assert result["gate_passed"] and result["comparison"]["delta"]["input_tokens"] == -4
+        assert result["proposal_id"] == proposal["proposal_id"] and original == prompt.read_bytes()
+        click("Confirm")
+        assert evaluate("!document.getElementById('promptAccept').disabled")
+        evaluate("document.getElementById('promptGate').scrollIntoView({block:'start'})")
+        window.screenshot(result_dir / "prompt-comparison.png")
+        click("Accept")
+        ready("Create")
+        manifest = evaluate("JSON.parse(document.getElementById('promptManifest').textContent)")
+        assert manifest["baseline"]["status"] == "locked"
+        assert manifest["baseline"]["review_id"] == result["review_id"]
+        assert manifest["bundle"] == proposal["proposed"] and b"Prefer brief action verbs." in prompt.read_bytes()
+        assert original == next((project / ".localizer/prompt-workbench").glob("*/backup-*/prompt")).read_bytes()
+        window.screenshot(result_dir / "prompt-accepted.png")
+        locked = prompt.read_bytes()
+        click("Edit")
+        ready("Editor")
+        fill("Text", "Another draft.")
+        click("Propose")
+        ready("Decision")
+        fill("Reviewer", "desktop-reviewer")
+        click("Confirm")
+        click("Reject")
+        ready("Create")
+        assert locked == prompt.read_bytes()
+        assert list((project / ".localizer/prompt-workbench").glob("*/rejected-*.json"))
+        elapsed = timed_close(window, dashboard_json(url, "api/health"), False)
+    return {"materials": 4, "copySelected": True, "regressionBlocked": True, "verifiedBackup": True,
+            "baselineLocked": True, "rejectionPreservedBaseline": True, "closeMs": elapsed}
+
+
 def verify_tm_audit(window, dashboard, result_dir):
     def inspect():
         dashboard("document.getElementById('tmAuditRun').click()")
@@ -1197,6 +1299,7 @@ def main(archive, result_dir):
                     report["forcedCloseMs"] = timed_close(second, hello2, True)
             assert before == files()
             report["projectFilesUnchanged"] = True
+            report["promptWorkbench"] = verify_prompt_workbench(opened, scratch, config.parent, result_dir)
             report["library"] = verify_library(opened, scratch, config.parent, result_dir)
             report["onboarding"] = verify_onboarding(opened, scratch, result_dir)
             report["yamlOnboarding"] = verify_yaml_onboarding(opened, scratch, result_dir)

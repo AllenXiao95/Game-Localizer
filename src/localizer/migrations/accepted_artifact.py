@@ -20,6 +20,7 @@ from localizer.adapters.storage.sqlite_tm import (
 from localizer.application.artifact import ReleaseBundle
 from localizer.application.local_build import BuildMode
 from localizer.application.project_runner import ProjectRunner
+from localizer.application.prompt_bundle import bundle_manifest, read_materials
 from localizer.config.models import ProjectConfig
 from localizer.infrastructure.atomic_io import AtomicIO
 from localizer.infrastructure.workspace import validate_run_id
@@ -123,6 +124,14 @@ class AcceptedArtifactAdopter:
             name: str(manifest.get(name) or "") == sha256(path.read_bytes()).hexdigest()
             for name, path in revisions.items()
         }
+        if "prompt_bundle" in manifest:
+            # Keep the original v1 template comparison and report full-material drift separately.
+            try:
+                current = bundle_manifest(self.config, read_materials(self.config))
+            except OSError:
+                revision_matches["prompt_bundle"] = False
+            else:
+                revision_matches["prompt_bundle"] = manifest["prompt_bundle"] == current
 
         entries = []
         for resource in resources:

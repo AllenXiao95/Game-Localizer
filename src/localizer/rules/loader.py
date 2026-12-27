@@ -80,7 +80,7 @@ def _validate_types(section: Mapping[str, Any], label: str) -> tuple[list, dict]
 
 
 def load_validation_rule(
-    path: Path, *, source_locale: Optional[str] = None
+    path: Path, *, source_locale: Optional[str] = None, text: Optional[str] = None
 ) -> ValidationRule:
     """加载校验规则。
 
@@ -89,7 +89,7 @@ def load_validation_rule(
     这是**兼容默认值**，不是设计意图（见 ValidationRule.__init__ 的注释）。
     """
     rules_path = Path(path).resolve()
-    raw = _read_raw(rules_path)
+    raw = _read_raw(rules_path, text=text)
     section, language = _residue_section(raw, rules_path)
     label = "language.residue" if language is not None else "cyrillic"
     allowlist, mappings = _validate_types(section, label)
@@ -143,10 +143,10 @@ def _rule_mappings(raw: Mapping[str, Any], key: str, allowed: set, rules_path: P
 
 
 def load_filter_rules(
-    path: Path, *, raw: Optional[Mapping[str, Any]] = None
+    path: Path, *, raw: Optional[Mapping[str, Any]] = None, text: Optional[str] = None
 ) -> FilterRuleSet:
     rules_path = Path(path).resolve()
-    payload = raw if raw is not None else _read_raw(rules_path)
+    payload = raw if raw is not None else _read_raw(rules_path, text=text)
     items = _rule_mappings(payload, "filter_rules", _FILTER_KEYS, rules_path)
     try:
         return FilterRuleSet(
@@ -198,9 +198,9 @@ def load_normalization_rules(
         raise RulesLoadError(f"rules {rules_path}: {exc}") from exc
 
 
-def _read_raw(rules_path: Path) -> Mapping[str, Any]:
+def _read_raw(rules_path: Path, *, text: Optional[str] = None) -> Mapping[str, Any]:
     try:
-        raw = yaml.safe_load(rules_path.read_text(encoding="utf-8"))
+        raw = yaml.safe_load(rules_path.read_text(encoding="utf-8") if text is None else text)
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise RulesLoadError(f"cannot load rules {rules_path}: {exc}") from exc
     if not isinstance(raw, Mapping) or raw.get("schema_version") != 1:

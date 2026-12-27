@@ -89,6 +89,11 @@ class ProjectSettings:
             doc = self._document(variant)
             return self._view(doc, doc.model, self.collectors[variant].config, doc.revision)
 
+    def current_path(self, variant):
+        """Match the running project, including every variant, before editing shared materials."""
+        with self.lock:
+            return self._document(variant).path
+
     def check_tokenizer(self, variant, model=None, revision=None):
         """Resolve an exact local snapshot and exercise the real counter, never the Hub."""
         config = self.collectors[variant].config

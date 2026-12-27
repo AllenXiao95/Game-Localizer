@@ -18,6 +18,7 @@ if str(SRC) not in sys.path:
 
 from localizer.adapters.resources.gettext import GettextAdapter
 from localizer.adapters.storage.sqlite_tm import SQLiteTranslationMemory, TMEntry
+from localizer.application.prompt_bundle import bundle_manifest, read_materials
 from localizer.config import load_project_config
 from localizer.migrations.accepted_artifact import (
     AcceptedArtifactAdopter,
@@ -137,9 +138,26 @@ class AcceptedArtifactBaselineTests(unittest.TestCase):
         with SQLiteTranslationMemory(self.project.config.tm.database) as tm:
             report, entries = self.project.adopter(tm).analyze(accepted_by="owner")
             self.assertEqual("ready", report["status"])
+            self.assertNotIn("prompt_bundle", report["revision_matches_current"])
             self.assertEqual(1, report["summary"]["accepted_units"])
             self.assertEqual("你好", entries[0].translation)
             self.assertIsNone(tm.lookup(entries[0].stable_identity))
+
+    def test_full_prompt_drift_visible_even_when_legacy_template_hash_matches(self) -> None:
+        project = self.project
+        background = project.root / "background.md"
+        background.write_text("Original", encoding="utf-8")
+        project.config.prompt.background = background
+        manifest = json.loads(project.manifest.read_text(encoding="utf-8"))
+        manifest["prompt_bundle"] = bundle_manifest(project.config, read_materials(project.config))
+        project.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        with SQLiteTranslationMemory(project.config.tm.database) as tm:
+            for text, expected in (("Original", True), ("Revised", False)):
+                background.write_text(text, encoding="utf-8")
+                report, entries = project.adopter(tm).analyze(accepted_by="owner")
+                self.assertTrue(report["revision_matches_current"]["prompt_revision"])
+                self.assertEqual(expected, report["revision_matches_current"]["prompt_bundle"])
+                self.assertIsNone(tm.lookup(entries[0].stable_identity))
 
     def test_apply_backs_up_and_writes_formal_human_rows(self) -> None:
         backup = self.project.root / "backup.sqlite3"

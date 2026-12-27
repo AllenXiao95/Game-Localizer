@@ -40,6 +40,7 @@ env/
 /projects/*
 !/projects/example/
 !/projects/example/**
+**/.localizer/prompt-workbench/
 
 /var/
 /releases/

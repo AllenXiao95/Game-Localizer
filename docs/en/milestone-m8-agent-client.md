@@ -13,7 +13,7 @@
 2. [TM reuse policies](project-configuration.md) compare outcomes on the same resource snapshot. Tests cover safe reuse and abstention across explicit roles, group changes, missing evidence, conflicting approvals, file moves and source edits. [TM health audit](tm-audit.md) separately examines the persistent state.
 3. [Execution budgets](project-configuration.md) limit requests and tokens per run. Tests cover out-of-order completion, retries, exhaustion, partial recovery and zero model calls on full TM coverage.
 
-These features use the existing translation plan, batch orchestrator and quality gate. Offline evaluation runs independently without an agent framework. The Prompt Workbench in [#10](https://github.com/AllenXiao95/Game-Localizer/issues/10) and automated semantic judging remain future work.
+These features use the existing translation plan, batch orchestrator and quality gate. Offline evaluation runs independently without an agent framework. The [Prompt Workbench](prompt-workbench.md) supports offline patch evaluation, human decisions and baseline locking. Automated semantic judging remains future work.
 
 ## 1. Positioning
 
@@ -123,7 +123,7 @@ Otherwise, implement normal application logic.
 
 ### 4.1 Prompt Workbench — #10
 
-This remains the primary potentially valuable intelligence use case.
+Start with `localizer prompt inspect` and follow the [workbench guide](prompt-workbench.md) to review changes. Model-assisted proposals remain optional.
 
 Recommended flow:
 

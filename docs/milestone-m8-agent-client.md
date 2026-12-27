@@ -13,7 +13,7 @@
 2. [TM 复用策略](project-configuration.md)在同一批资源上对照新旧结果。验收同时检查应复用与应保留待译的条目，包括显式语境、分组变化、证据缺失、冲突、文件迁移和原文更新。规则与特定游戏和词语无关。持久状态可另行通过 [TM 健康审计](tm-audit.md) 检查。
 3. [执行预算](project-configuration.md)限制一次运行内的请求和 Token。验收包括乱序完成、重试计费、额度耗尽、部分成功恢复，以及全量 TM 命中时零模型调用。
 
-这些功能共用原有翻译计划、批次编排和质量门。离线评测可独立使用，无需安装 Agent 框架。[#10](https://github.com/AllenXiao95/Game-Localizer/issues/10) 的提示词补丁工作台和自动语义评审仍属后续范围。
+这些功能共用原有翻译计划、批次编排和质量门。离线评测可独立使用，无需安装 Agent 框架。[提示词工作台](prompt-workbench.md) 已支持离线补丁评测、人工决策和基线锁定。自动语义评审仍属后续范围。
 
 ## 1. M8 的定位
 
@@ -123,7 +123,7 @@ Controlled Intelligence 只用于确实存在开放式证据综合、方案比�
 
 ### 4.1 Prompt Workbench — #10
 
-当前最有潜在价值的智能使用场景。
+使用 `localizer prompt inspect` 盘点项目材料，按[工作台指南](prompt-workbench.md)审核修改。模型辅助提案仍需根据实际需求决定。
 
 推荐工作流：
 

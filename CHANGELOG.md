@@ -4,6 +4,12 @@ All notable user-facing changes to Game Localizer will be documented in this fil
 
 The project follows semantic-version-style release numbering. Pre-1.0 interfaces may still evolve as the framework is generalized across more games and localization workflows.
 
+## [Unreleased]
+
+### Added
+
+- Review prompt, background, glossary and rule changes in Prompt Workbench on the Web Dashboard, Windows desktop or CLI (`localizer prompt`). Compare offline EvalCase outputs, accept or reject a patch and verify the locked baseline against release metadata.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
