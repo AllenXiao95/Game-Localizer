@@ -306,6 +306,7 @@
       const previous = loaded;
       populate(result);
       invalidatePreflight();
+      dashboard.prompt?.configurationChanged();
       // Keep explicit task overrides and presets, updating only inherited defaults.
       if (!$("taskProfile").value) {
         if ($("taskVersion").value === previous.fields["project.game_version"]) {

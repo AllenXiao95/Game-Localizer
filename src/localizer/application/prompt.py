@@ -52,6 +52,10 @@ def _data(value: object) -> str:
 
 @dataclass(frozen=True)
 class PromptComposer:
+    # Bump these identities when assembly semantics or the response grammar change.
+    ASSEMBLER = "localizer.application.prompt.PromptComposer/v2"
+    PROTOCOL = "numbered-items/end-v1"
+
     template: str
     background: str = ""
     glossary: str = ""

@@ -25,6 +25,7 @@ from localizer.application.review_log import LogRevisionMismatch
 
 from .collector import DashboardCollector
 from .project_config import ConfigConflict, ProjectSettings, local_request
+from .prompt_workbench import PROMPT_POSTS, prompt_request
 from .review import ReviewConflict, ReviewService, ReviewUnavailable
 from .review_recovery import recovery_operations, safe_revert
 from .tasks import TaskProfileStore, TaskService
@@ -48,6 +49,7 @@ _TASK_POSTS = {
 _CONFIG_POSTS = {"/api/config/validate", "/api/config/save", "/api/config/tokenizer/download"}
 _POST_ROUTES = {
     *_CONFIG_POSTS,
+    *PROMPT_POSTS,
     *_TASK_POSTS,
     "/api/review/recheck",
     "/api/review/decisions",
@@ -60,6 +62,7 @@ _POST_ROUTES = {
 
 # 审查提交一次最多 100 条编辑，每条译文可以很长；默认 64 KB 装不下。
 _BODY_LIMITS = {
+    **{route: 16 << 20 for route in PROMPT_POSTS},
     "/api/tm/audit": 1024,
     "/api/quality/evaluate": 4 << 20,
     "/api/tm/onboard/preview": 8 << 20,
@@ -146,13 +149,16 @@ class _Handler(BaseHTTPRequestHandler):
             if length <= 0 or length > limit:
                 raise _PayloadTooLarge(f"request body must be 1-{limit} bytes")
             body = self.rfile.read(length).decode("utf-8")
-            if route == "/api/quality/evaluate":
+            if route == "/api/quality/evaluate" or route in PROMPT_POSTS:
                 from localizer.application.eval_cases import decode_json
                 payload = decode_json(body)
             else:
                 payload = json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError("request body must be a JSON object")
+            if route in PROMPT_POSTS:
+                self._prompt_workbench(route, payload)
+                return
             self._activate_variant(payload.get("variant"))
             if route in _CONFIG_POSTS:
                 self._project_config(route, payload)
@@ -189,6 +195,28 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(exc, HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             self._error(exc, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _prompt_workbench(self, route: str, payload: dict) -> None:
+        if not local_request(self):
+            self._json({"error": "local_workbench_only"}, status=HTTPStatus.FORBIDDEN)
+            return
+        variant = payload.get("variant", self._default_variant)
+        if not isinstance(variant, str) or variant not in self._task_services:
+            self._json({"error": "invalid_variant"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        from localizer.application.prompt_proposal import WorkbenchError
+        try:
+            result = prompt_request(self.server.project_settings, variant, route, payload)
+        except ConfigConflict as exc:
+            self._error(exc, HTTPStatus.CONFLICT)
+        except WorkbenchError as exc:
+            self._error(exc, HTTPStatus.BAD_REQUEST)
+        except Exception:
+            # Never echo a filesystem path, configuration, parser input or evaluation text.
+            self._json({"error": "prompt_unavailable", "message": "无法读取或更新提示词材料，请检查项目文件。"},
+                       status=HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self._json(result)
 
     def _project_config(self, route: str, payload: Optional[dict] = None, *, query=None) -> None:
         if not self.tasks or not local_request(self):

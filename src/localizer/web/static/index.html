@@ -212,6 +212,56 @@
     #tmAuditStats { grid-template-columns:repeat(2,minmax(0,1fr)); }
     #tmAudit .rowflex :is(button, select, label) { width:100%; }
   }
+  #promptLink[hidden], #promptPanel[hidden], #promptPanel [hidden],
+  body[data-view="prompt"] :is(#about,#taskStatus) { display:none; }
+  #promptPanel .intro { flex-wrap:wrap; }
+  #promptPanel .sheet { margin-bottom:18px; }
+  #promptPanel fieldset { margin:0; padding:0; border:0; min-inline-size:0; }
+  #promptPanel h2 { font:600 21px/1.4 var(--serif); margin:0; }
+  #promptPanel h3 { margin:0; font-size:15px; }
+  #promptPanel p { margin:8px 0 16px; }
+  #promptPanel .muted, #promptPanel summary { font-size:13px; }
+  #promptPanel .rowflex { gap:8px 12px; }
+  #promptPanel .actions { padding-top:16px; margin-top:18px; }
+  #promptPanel .spread { justify-content:space-between; }
+  #promptPanel textarea { display:block; width:100%; margin-top:7px; font:13px/1.6 var(--mono); resize:vertical; }
+  #promptPanel details { margin-top:12px; }
+  #promptPanel summary { color:var(--fg); font-weight:550; }
+  #promptPanel pre { margin:10px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.6 var(--mono); }
+  #promptPanel :is(h2, [role=status]) { scroll-margin-block:24px; }
+  #promptPanel [role=status]:not(:empty) { display:block; padding:10px 14px; font-size:14px; margin-bottom:16px; }
+  #promptMaterials { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:20px 0 14px; }
+  #promptMaterials > div { background:var(--bg); border-radius:10px; padding:12px 14px; }
+  #promptMaterials .mono { display:block; color:var(--muted); margin-top:6px; }
+  #promptPanel .prompt-findings { max-height:228px; overflow:auto; }
+  #promptPanel .prompt-findings > div { padding:5px 0; font-size:13px; }
+  #promptPanel .prompt-diff { margin-top:10px; border:1px solid var(--border); border-radius:9px; }
+  #promptPanel .prompt-diff > div { padding:4px 12px; }
+  #promptPanel .prompt-diff .added { color:var(--ok); background:color-mix(in srgb,var(--ok) 8%,transparent); }
+  #promptPanel .prompt-diff .removed { color:var(--err); background:color-mix(in srgb,var(--err) 8%,transparent); }
+  #promptPanel .prompt-diff pre { margin:0; font-size:13px; }
+  #promptPanel .prompt-diff small { opacity:.8; font-family:var(--mono); }
+  #promptPanel .prompt-style { grid-template-columns:minmax(0,1fr) minmax(140px,25%); margin-top:14px; }
+  #promptPanel .prompt-check { display:flex; gap:8px; align-items:flex-start; margin-top:15px; }
+  #promptPanel .prompt-check input { flex:none; margin:5px 0 0; }
+  #promptPanel .prompt-import { padding:4px 9px; font-size:12px; }
+  #promptPanel .prompt-evidence { font-variant-numeric:tabular-nums; }
+  #promptPanel .prompt-evidence :is(th,td):not(:first-child) { text-align:right; }
+  #promptPanel .prompt-evidence tr:last-child td { border-bottom:0; }
+  #promptPanel .prompt-evidence tr:first-child td { font-weight:600; }
+  #promptPanel .prompt-evidence { margin:12px 0; }
+  #promptPanel .prompt-outcome { padding:14px 0 0; border-top:1px solid var(--border); margin-top:18px; }
+  #promptPanel .prompt-editor { margin-top:14px; }
+  #promptPanel .prompt-editor button[aria-pressed=true] { color:var(--fg); font-weight:600; border-bottom-color:var(--accent); }
+  #promptPanel .prompt-editor .tabs { margin-bottom:12px; }
+  #promptReject { color:var(--err); margin-right:auto; }
+  @media (max-width:1100px) { #promptMaterials { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width:620px) {
+    #promptPanel .prompt-style { grid-template-columns:1fr; }
+    #promptPanel .actions button, #promptReviewer { width:100%; }
+    #promptPanel .prompt-evidence :is(th,td) { padding:8px 4px; white-space:normal; }
+    #promptMaterials > div { padding:10px; }
+  }
   #qualityEval { margin:16px 0; }
   #qualityEval summary { font-weight:600; color:var(--fg); cursor:pointer; }
   #qualityEval :is(.actions,.note,.taskgrid,.scroll) { margin-top:14px; }
@@ -316,6 +366,9 @@
     <button type="button" data-open="tm">
       <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>翻译记忆库
     </button>
+    <button type="button" data-open="prompt" id="promptLink" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H5v16h14v-8M8 9h3M8 14h2m3-1 1-4 6-6 3 3-6 6-4 1Z"/></svg>提示词工作台
+    </button>
     <button type="button" data-open="history" id="historyLink">
       <svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>变更历史
     </button>
@@ -404,6 +457,101 @@
     </div>
     <div id="taskMessage" role="status"></div>
     <div id="preflightPanel"><div class="empty">预检只读取资源和翻译记忆库，不调用模型。</div></div>
+  </section>
+  <section id="promptPanel" aria-labelledby="promptTitle" hidden>
+    <div class="intro">
+      <div><h1 id="promptTitle">提示词工作台</h1>
+        <p>检查项目材料，比较译文，再决定是否锁定新基线。</p></div>
+      <button id="promptReload" type="button" class="secondary">重新检查</button>
+    </div>
+    <div id="promptMessage" role="status" aria-live="polite"></div>
+    <fieldset id="promptControls" hidden>
+      <section class="sheet" aria-labelledby="promptInventoryTitle">
+        <div class="rowflex spread">
+          <div class="rowflex"><h2 id="promptInventoryTitle">当前材料</h2><span id="promptLocales" data-i18n-raw></span></div>
+          <span id="promptBaseline" class="chip"></span>
+        </div>
+        <div id="promptMaterials"></div>
+        <div id="promptFindings" class="prompt-findings"></div>
+        <p class="warn" id="promptBaselineHint" hidden></p>
+        <details id="promptManifestBox">
+          <summary>材料清单与基线</summary>
+          <pre class="scroll short" id="promptManifest" data-i18n-raw></pre>
+        </details>
+      </section>
+      <section class="sheet" id="promptCreate" aria-labelledby="promptCreateTitle">
+        <h2 id="promptCreateTitle">准备变更</h2>
+        <p class="muted">提案仅保留在当前页面。接受前不会改写项目材料。</p>
+        <div id="promptStart">
+          <div class="rowflex">
+            <button id="promptEdit" type="button" class="action">编辑材料</button>
+            <button id="promptImport" type="button" class="secondary">导入提案</button>
+          </div>
+          <details id="promptScaffold">
+            <summary>按风格生成提示词初稿</summary>
+            <div class="taskgrid prompt-style">
+              <label>风格目标<input id="promptStyle" maxlength="500" placeholder="例如，用简短的动词翻译按钮" autocomplete="off"></label>
+              <label>授权样本数<input id="promptSamples" type="number" min="0" max="50" value="0" required></label>
+            </div>
+            <p class="muted">默认不读取样本。填入 1–50 表示授权从当前环境提取翻译单元特征，不复制原文或译文。</p>
+            <button id="promptGenerate" type="button" class="secondary">生成提案</button>
+          </details>
+        </div>
+        <div id="promptEditor" class="prompt-editor" hidden>
+          <div class="tabs" id="promptTabs" role="group" aria-label="选择材料"></div>
+          <div class="rowflex spread"><label id="promptLabel" for="promptText"></label>
+            <button type="button" id="promptLoadText" class="secondary prompt-import">导入材料文件</button></div>
+          <textarea id="promptText" rows="10" autocomplete="off" spellcheck="false" data-i18n-raw></textarea>
+          <div class="actions">
+            <button type="button" class="secondary" id="promptCancel">取消编辑</button>
+            <button type="button" class="action" id="promptPropose">查看补丁</button>
+          </div>
+        </div>
+      </section>
+      <section class="sheet" id="promptPatch" aria-labelledby="promptPatchTitle" hidden>
+        <div class="rowflex spread"><h2 id="promptPatchTitle" tabindex="-1">核对补丁</h2>
+          <div class="rowflex"><button type="button" class="secondary" id="promptRevise">修改提案</button>
+            <button type="button" class="secondary" id="promptExport">导出提案</button></div>
+        </div>
+        <p id="promptRevisions" class="mono"></p>
+        <div id="promptDiff"></div>
+        <div id="promptNewFindings" class="prompt-findings"></div>
+      </section>
+      <section class="sheet" id="promptEval" aria-labelledby="promptEvalTitle" hidden>
+        <div class="rowflex spread"><h2 id="promptEvalTitle">前后评测</h2>
+          <label>评测集 <select id="promptSuite"><option value="dev">开发集</option><option value="locked">锁定集</option></select></label>
+        </div>
+        <p class="muted">使用同一组 EvalCase v1 和两个版本各自生成的候选译文。仅在本机评分，不调用模型。请核实文件来源。</p>
+        <div class="taskgrid" id="promptInputs"></div>
+        <div class="actions">
+          <button type="button" class="secondary" id="promptClear">清空评测输入</button>
+          <button type="button" class="action" id="promptCompare">比较译文</button>
+        </div>
+        <div class="prompt-outcome" id="promptOutcome" hidden>
+          <div class="rowflex spread"><h3 id="promptGate" tabindex="-1"></h3>
+            <button type="button" id="promptReport" class="secondary">导出评测证据</button></div>
+          <div id="promptMetrics"></div>
+          <div id="promptChanges"></div>
+        </div>
+      </section>
+      <section class="sheet" id="promptDecision" aria-labelledby="promptDecisionTitle" hidden>
+        <div class="rowflex spread"><h2 id="promptDecisionTitle">人工决定</h2>
+          <label>审核人 <input id="promptReviewer" maxlength="100" autocomplete="off"></label>
+        </div>
+        <label class="prompt-check"><input type="checkbox" id="promptConfirm">
+          <span>我已核对补丁及评测来源。接受会备份并替换所列材料，锁定所有环境共享的基线。拒绝只记录决定。</span>
+        </label>
+        <div class="actions">
+          <button type="button" class="secondary" id="promptReject">拒绝提案</button>
+          <button type="button" class="action" id="promptAccept">接受并锁定基线</button>
+        </div>
+      </section>
+      <input type="file" id="promptFile" hidden>
+    </fieldset>
+    <div id="promptCopy" class="sheet" hidden>
+      <label for="promptJSON">已选中 JSON，可复制保存为 UTF-8 文件。</label>
+      <textarea id="promptJSON" rows="7" readonly data-i18n-raw></textarea>
+    </div>
   </section>
   <section id="configPanel" aria-labelledby="configTitle" hidden>
     <div class="intro">
@@ -721,6 +869,8 @@ function showView(view) {
   $("preparePanel").hidden = view !== "prepare";
   $("runPanel").hidden = view !== "run";
   $("configPanel").hidden = view !== "config";
+  $("promptPanel").hidden = view !== "prompt";
+  if (view === "prompt") dashboard.prompt?.open();
   if (view === "config") dashboard.settings?.open();
   $("projectStateSection").hidden = !["tm", "history"].includes(view);
   $("menuToggle").checked = false;
@@ -925,7 +1075,8 @@ function renderVariantOptions() {
 }
 
 async function switchVariant(variant, { updateTaskForm = true } = {}) {
-  if (dashboard.settings && !dashboard.settings.canSwitch()) {
+  if ((dashboard.settings && !dashboard.settings.canSwitch()) ||
+      (dashboard.prompt && !dashboard.prompt.canSwitch())) {
     renderVariantOptions();
     return false;
   }
@@ -983,6 +1134,7 @@ async function switchVariant(variant, { updateTaskForm = true } = {}) {
   dashboard.history?.reset();
   dashboard.onboarding?.reset();
   dashboard.settings?.reset();
+  dashboard.prompt?.reset();
   return true;
 }
 
@@ -2331,6 +2483,7 @@ Promise.all([api("/api/task-profiles"), api("/api/overview"), api("/api/runs")])
   dashboard.onboardingEnabled = Boolean(profiles.enabled);
   dashboard.onboarding?.reset();
   dashboard.settings?.init(Boolean(profiles.enabled));
+  dashboard.prompt?.init(Boolean(profiles.enabled));
   if (new URLSearchParams(window.location.search).get("view") === "tm") showView("tm");
   renderVariantOptions();
   if (!$("taskVersion").value) $("taskVersion").value = history.suggested_version ?? initial.project.game_version ?? "";

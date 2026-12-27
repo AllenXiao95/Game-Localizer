@@ -56,6 +56,7 @@ nav:
       - 接入新游戏与已有汉化: tm-onboarding.md
       - 使用指南: usage.md
       - 项目配置: project-configuration.md
+      - 提示词工作台: prompt-workbench.md
   - 翻译记忆:
       - 从存量资源构建 TM: tm-bootstrap.md
       - TM 与 SQLite: translation-memory.md
@@ -70,6 +71,7 @@ nav:
       - Add a game and import existing translations: en/tm-onboarding.md
       - Usage: en/usage.md
       - Project configuration: en/project-configuration.md
+      - Prompt Workbench: en/prompt-workbench.md
       - Build TM from existing resources: en/tm-bootstrap.md
       - TM and SQLite: en/translation-memory.md
       - TM health audit: en/tm-audit.md

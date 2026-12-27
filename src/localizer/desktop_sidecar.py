@@ -47,6 +47,15 @@ class _DesktopHandler(DashboardServer.handler_class):
     def read_only_reason(self):
         return None if self.server.desktop_session else "desktop"
 
+    def _discard_rejected_body(self) -> None:
+        # Reply before waiting for any data. Closing with a patch still arriving can
+        # reset the connection on Windows and hide the 403/405/409 from the window.
+        try:
+            self.connection.settimeout(0.25)
+            self._drain_bounded(0)
+        except OSError:
+            pass  # The response already requested connection close.
+
     def _authorized(self, session: _DesktopSession) -> bool:
         # The exact loopback authority excludes DNS rebinding. The per-window
         # token travels in the iframe fragment and in same-origin request headers.
@@ -58,6 +67,7 @@ class _DesktopHandler(DashboardServer.handler_class):
             return True
         self.close_connection = True
         self._json({"error": "desktop_session_required"}, HTTPStatus.FORBIDDEN)
+        self._discard_rejected_body()
         return False
 
     def render_index_html(self, html: str) -> str:
@@ -74,6 +84,7 @@ class _DesktopHandler(DashboardServer.handler_class):
         # The read-only server rejects writes before reading their request bodies.
         self.close_connection = True
         super()._method_not_allowed()
+        self._discard_rejected_body()
 
     def _dispatch(self, route: str, params: dict) -> None:
         session = self.server.desktop_session
@@ -123,6 +134,7 @@ class _DesktopHandler(DashboardServer.handler_class):
             "error": "desktop_busy",
             "message": "项目有正在处理的操作或排队任务，请等它结束后再试。",
         }, HTTPStatus.CONFLICT)
+        self._discard_rejected_body()
 
 
 class _DesktopServer(DashboardServer):

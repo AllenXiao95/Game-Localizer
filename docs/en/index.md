@@ -26,6 +26,7 @@ Game Localizer is a traceable and auditable localization pipeline for game text.
 | How should I choose between venv, Conda, and installation profiles? | [First-time setup](getting-started.md) |
 | How do I scan, preview, review, build, and publish? | [Usage guide](usage.md) |
 | What does a YAML field mean? | [Project configuration](project-configuration.md) |
+| How do I evaluate and lock a prompt change? | [Prompt Workbench](prompt-workbench.md) |
 | How do Adapter, TranslationUnit, TM, and original resources relate? | [Core Architecture and Adapter Contract](core-architecture.md) |
 | What if translated resources exist but no TM does? | [Build TM from existing resources](tm-bootstrap.md) |
 | How do I add a partially translated game? | [Add a game and import existing translations](tm-onboarding.md) |

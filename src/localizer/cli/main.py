@@ -45,6 +45,7 @@ from localizer.compat.legacy import (
     phase_for_tm,
     resolve_phase,
 )
+from localizer.cli.prompt import app as prompt_app
 from localizer.config import ConfigLoadError, load_project_config
 from localizer.infrastructure.workspace import RunWorkspace, validate_run_id
 from localizer.infrastructure.atomic_io import AtomicIO
@@ -53,6 +54,7 @@ from localizer.infrastructure.atomic_io import AtomicIO
 app = typer.Typer(no_args_is_help=True, help="Game localization framework")
 tm_app = typer.Typer(no_args_is_help=True, help="Inspect translation memory.")
 app.add_typer(tm_app, name="tm")
+app.add_typer(prompt_app, name="prompt")
 
 
 def _audit_destination(config_path, config, report):

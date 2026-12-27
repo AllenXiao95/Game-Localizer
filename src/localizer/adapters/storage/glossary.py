@@ -187,6 +187,13 @@ class GlossaryRepository:
     def load(self, *, language_pair: Optional[Tuple[str, str]] = None) -> Tuple[GlossaryTerm, ...]:
         try:
             text = self.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise GlossaryLoadError(f"cannot load glossary {self.path}: {exc}") from exc
+        return self.parse(text, language_pair=language_pair)
+
+    def parse(self, text: str, *, language_pair: Optional[Tuple[str, str]] = None) -> Tuple[GlossaryTerm, ...]:
+        """Validate in-memory proposals with the same format and scope as a file load."""
+        try:
             if self.path.suffix.lower() == ".json":
                 raw = json.loads(text)
             else:
@@ -213,7 +220,7 @@ class GlossaryRepository:
         if operation not in self.BULK_OPERATIONS:
             raise ValueError(f"operation is not a guarded bulk operation: {operation}")
         current = self.load()
-        self._guard_bulk(current, terms)
+        self.validate_replacement(current, terms)
         self._write(terms)
 
     def upsert_term(self, term: GlossaryTerm) -> None:
@@ -309,7 +316,7 @@ class GlossaryRepository:
             AtomicIO.write_text(audit_path, existing + event + "\n")
             self._write(terms)
 
-    def _guard_bulk(
+    def validate_replacement(
         self, current: Sequence[GlossaryTerm], pending: Sequence[GlossaryTerm]
     ) -> None:
         self._assert_unique(pending)
