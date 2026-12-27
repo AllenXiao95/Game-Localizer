@@ -55,16 +55,18 @@ def bundle_manifest(config: ProjectConfig, materials: dict[str, bytes]) -> dict:
 
 
 def state_directory(config: ProjectConfig) -> Path:
-    # Project variants share their prompt and approvals, including when workspaces differ.
-    return config.prompt.template.parent / ".localizer" / "prompt-workbench" / digest(config.project.id)
+    # Direct ProjectConfig callers can supply relative paths or Windows short names.
+    # Normalize only the shared template directory. Links inside state must still fail closed.
+    parent = config.prompt.template.parent.resolve()
+    return parent / ".localizer" / "prompt-workbench" / digest(config.project.id)
 
 
 def baseline_status(config: ProjectConfig, manifest: dict, *, deciding: bool = False) -> dict:
     """Only a matching, intact acceptance receipt authorizes a baseline reference."""
     from localizer.application.eval_cases import decode_json
 
-    root = state_directory(config)
     try:
+        root = state_directory(config)
         if root.resolve() != root or (not deciding and (root / "pending.json").exists()):
             return {"status": "incomplete"}
         path = root / "baseline.json"

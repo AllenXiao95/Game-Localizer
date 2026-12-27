@@ -170,6 +170,21 @@ class PromptWebTests(unittest.TestCase):
         self.post("inspect", 405)
         self.post("accept", 405)
 
+    def test_desktop_rejects_uploads_without_parsing_or_waiting_for_the_body(self):
+        self.start(desktop=True)
+        with patch("localizer.web.server_impl.prompt_request", side_effect=AssertionError) as dispatch:
+            # The window can still be uploading a patch when the session check fails.
+            self.post("accept", 403, raw="invalid input" * 4000)
+            with closing(HTTPConnection(*self.server.address, timeout=5)) as connection:
+                connection.putrequest("POST", "/api/prompt/accept")
+                connection.putheader("Content-Length", "16384")
+                connection.endheaders()
+                response = connection.getresponse()
+                self.assertEqual(403, response.status)
+                self.assertEqual("close", response.getheader("Connection"))
+                self.assertEqual({"error": "desktop_session_required"}, json.load(response))
+            dispatch.assert_not_called()
+
     def test_managed_desktop_uses_session_for_entire_workflow(self):
         self.start(desktop=True)
         self.post("inspect", 403)

@@ -18,6 +18,7 @@ from localizer.application.local_build import BuildMode
 from localizer.application.project_init import initialize_project
 from localizer.application.project_runner import ProjectRunner
 from localizer.application.prompt import PromptComposer
+from localizer.application.prompt_bundle import baseline_status
 from localizer.application.prompt_proposal import PromptProject, WorkbenchError
 from localizer.application.prompt_workbench import RecoveryRequired, accept, compare, reject
 from localizer.application.tm_onboarding import TMOnboarding
@@ -295,6 +296,21 @@ class WorkbenchTests(unittest.TestCase):
             accept(self.config, self.proposal, reviewer="test", review_id=review["review_id"],
                    suite="locked", **self.inputs)
         self.assertFalse(self.project.directory.exists())
+
+    def test_equivalent_template_directories_share_the_real_decision_state(self):
+        # Programmatic ProjectConfig callers can use noncanonical paths such as a Windows
+        # short TEMP name. Exercise the same distinction on filesystems without 8.3 names.
+        config = deepcopy(self.project.config)
+        config.prompt.template = self.game / ".." / "game" / "prompt.md"
+        self.assertNotEqual(config.prompt.template, self.template)
+        self.assertTrue(config.prompt.template.samefile(self.template))
+        self.assertEqual({"status": "unlocked"}, baseline_status(config, self.project.manifest))
+        record = self.approve()
+        self.assertEqual(record["baseline_id"], baseline_status(config, record["bundle"])["baseline_id"])
+        write(self.project.directory / "pending.json", {})
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            ProjectRunner(config).run(mode=BuildMode.PREVIEW, run_id="pending")
+        self.assertFalse(config.tm.database.exists())
 
     def test_pending_decision_blocks_apply_and_run_without_creating_a_tm(self):
         self.project.directory.mkdir(parents=True)
